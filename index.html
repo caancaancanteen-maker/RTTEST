@@ -1,0 +1,53 @@
+<!doctype html><html lang="zh-HK"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>餐餐餐廳 · 夥記埋單</title><link rel=icon href=index.icon.png>
+<style>*{box-sizing:border-box}body{margin:0;background:#113c39;color:#fff0cb;font:17px system-ui}canvas,main{position:fixed;inset:0;width:100%;height:100%;outline:none;touch-action:none}main{background:#113c39;display:grid;place-content:center;text-align:center}img{width:min(32vw,24vh);margin:auto}progress{accent-color:#ffbd58;width:100%}button{background:#ffc55f;border:none;border-radius:6px;padding:12px;font:bold 20px system-ui;color:#273a37}a{color:inherit;font-size:13px}small{margin:12px}</style>
+<canvas id=canvas tabindex=0></canvas><main><img src=index.icon.png alt="餐餐餐廳"><h2>夥記埋單 · 1.0.0.37</h2><progress value=0></progress><p id=msg>準備開店</p><button hidden>進入餐廳</button><small>存檔只留在此瀏覽器</small><a target=_blank href=notices.txt>授權聲明</a></main>
+<script src=index.js></script><script>
+// WebGL forbids rebinding an index buffer as ARRAY_BUFFER. Route uploads through COPY_WRITE_BUFFER.
+const getContext=canvas.getContext.bind(canvas)
+canvas.getContext=function(type,...opts){
+ const gl=getContext(type,...opts)
+ if(type==='webgl2'&&gl&&!gl.rtUploads){
+  const elements=new WeakSet(),bind=gl.bindBuffer.bind(gl)
+  let copying=false
+  gl.bindBuffer=(t,b)=>{
+   if(t===gl.ELEMENT_ARRAY_BUFFER&&b)elements.add(b)
+   if(t===gl.ARRAY_BUFFER){
+    if(copying)bind(gl.COPY_WRITE_BUFFER,null)
+    copying=elements.has(b)
+    if(copying)t=gl.COPY_WRITE_BUFFER
+   }
+   bind(t,b)
+  }
+  for(const method of ['bufferData','bufferSubData']){
+   const upload=gl[method].bind(gl)
+   gl[method]=(t,...a)=>upload(copying&&t===gl.ARRAY_BUFFER?gl.COPY_WRITE_BUFFER:t,...a)
+  }
+  gl.rtUploads=true
+ }
+ return gl
+}
+const parts=["ea8bf30ba19e90810cca17f8cee2b42928b66a1eedfc9f5dce3aadb4d3a8e8f6.bin", "f184fd9ebc05f7fb43346af3e05f9832a3783d86ab858a9613de6304e67790f7.bin", "1d5959dce9c850f1ed3a79ef2f75c16144c37e2542fa9620c4cf6907fd9dd4eb.bin", "118005f0651b23e53173508c2cccebd1b396fb0928ef414d69132fb806576618.bin", "caa4ae9d0f9a480b8ef12974d97c2a53512ac169cfcd5b81c99cbaf3a254ac0a.bin", "99940fa3f1fb8b54534b65b0d5c0f9dfebcf00d893da205bd32abea3322e5890.bin", "2b525434612231ab3cefb100d3d5651c9da605ada66a530138a05bc3d6eea94f.bin", "11d82eab929dc4ac3a4458387e543139d6ed6c785bb9851c426b098929db63ba.bin", "e665b1e576870d16fb17947a9857360948d81f12e9c4e10d0b48c70263ea078d.bin", "bb8acfa6ffab3d6bdf502510259c4cd7c8154bd0a1fd90700a05fd021be2b229.bin", "56382fc457f17d490db756ccfc43cb5f0c8e724b7dcd6a8935e08e47a6424d1a.bin", "74e43e8e538f2a392f7506ee4477c2f6be666bef71ee6863c0ee21ed17cb7e92.bin", "43f3c826d3fdd48018056417d8b40304d87ea92c3f6392d54710a89cf0715fd1.bin", "53f2b0432cb6cf61d6858e006cb7b1dfbac823356da50186406a5bf14c29141f.bin", "2a9d110f292ad2df455875f2385e483397bdd2a61e34caeec2c542cd4b30776f.bin", "b6156ee49d0b6d4b9a6e1035df15bf6d16c7bd0d1f0c0c3d655c9be3c03547a9.bin", "e614965e2ebbc915032a77b9e012cdaf5af037cabf36f74f82dd9d60b1a900ce.bin", "1d4d511b98ab345661391ce219a0a3df34faf1fe8602f39ef744f01bc3065712.bin", "092ad047f546b2b4fe48f00f1d09ba74d6e3044ee5cf15247b859c975ebf56d0.bin", "ce1bd8d4a61dd8640c776c339de6d75619c889c37021e084c62797d50ffe8fd5.bin", "7ae4e052d802acb587bdd885d80437066322f17ecbd10e4e7d167dd649667e1e.bin", "ef80ada7f7db6c5a5c761a7fbaf3910f2479787abfc36adac10ec6bdccc176be.bin", "29eb23ecfda947ed575c981e199f44589b3cf95a8449672a5ed9ab89d97f0ce8.bin", "be7d293edaf77d306bf6e1d375d1bbc96322f680ea10221c2e4f67da866e02be.bin", "b0e31f96c3ac8410f68bfb42c52d4e53519cb54715cbc8182a6f8c74cb3a1a3c.bin", "2afacb7a40fe18c9867ffd845dce8417c67a73837f967fbec8c60ff828814e9a.bin", "da94bf0948f2745c6f022f2258a374f0112ed20f950031118aaf525aadf63552.bin"],total=440347620,bar=document.querySelector('progress'),btn=document.querySelector('button'),engine=new Engine({executable:'index',canvasResizePolicy:2,args:['--main-pack','index.pck']})
+async function load(){
+ msg.textContent='載入引擎 · 首次約 480 MB'
+ await engine.init('index')
+ let cache=await caches.open('RTTEST-37').catch(()=>null),buf=new Uint8Array(total),offset=0
+ for(const file of parts){
+ let r=await cache?.match(file),hit=!!r
+ r=r||await fetch(file)
+ if(!r.ok)throw Error(file)
+ let bytes=await r.arrayBuffer()
+ let hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
+ if(file!==hash+'.bin'){await cache?.delete(file);throw Error('分包校驗失敗')}
+ if(!hit&&cache)await cache.put(file,new Response(bytes)).catch(()=>{})
+ buf.set(new Uint8Array(bytes),offset);offset+=bytes.byteLength
+ bar.value=offset/total;msg.textContent='載入餐廳 '+Math.round(bar.value*100)+'% · '+Math.round(offset/1e6)+' MB'
+ }
+ engine.copyToFS('index.pck',buf);buf=null
+ if(cache)for(const req of await cache.keys())if(!parts.includes(req.url.split('/').pop()))await cache.delete(req)
+ msg.textContent='準備就緒';btn.hidden=false
+ btn.onclick=()=>{document.querySelector('main').style.display='none';canvas.focus();engine.start().catch(fail)}
+}
+function fail(e){document.querySelector('main').style.display='grid';msg.textContent='載入失敗 · '+e;btn.hidden=false;btn.textContent='重新載入';btn.onclick=()=>location.reload()}
+load().catch(fail)
+</script></html>
+
