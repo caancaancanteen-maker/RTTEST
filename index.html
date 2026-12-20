@@ -1,53 +1,71 @@
-<!doctype html><html lang="zh-HK"><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover"><title>餐餐餐廳 · 一爐起家 1.0.0.38</title><link rel=icon href=index.icon.png>
-<style>*{box-sizing:border-box}body{margin:0;background:#113c39;color:#fff0cb;font:17px system-ui}canvas,main{position:fixed;inset:0;width:100%;height:100%;outline:none;touch-action:none}main{background:#113c39;display:grid;place-content:center;text-align:center}img{width:min(32vw,24vh);margin:auto}progress{accent-color:#ffbd58;width:100%}button{background:#ffc55f;border:none;border-radius:6px;padding:12px;font:bold 20px system-ui;color:#273a37}a{color:inherit;font-size:13px}small{margin:12px}</style>
-<canvas id=canvas tabindex=0></canvas><main><img src=index.icon.png alt="餐餐餐廳"><h2>一爐起家 · 1.0.0.38（測試版）</h2><progress value=0></progress><p id=msg>準備開店</p><button hidden>進入餐廳</button><small>存檔只留在此瀏覽器 · 僅供線上遊玩</small><a target=_blank href=notices.txt>授權聲明</a></main>
-<script src=index.js></script><script>
+<!doctype html>
+<html lang="zh-HK">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<link rel="icon" href="index.icon.png">
+<title>餐餐餐廳 · 1.0.0.39 公開試玩版</title>
+<style>
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;font:17px system-ui,sans-serif}
+#canvas{position:fixed;inset:0;width:100%;height:100%;outline:none;touch-action:none}
+#boot{position:fixed;inset:0;display:grid;place-content:center;justify-items:center;gap:10px;padding:24px;text-align:center;background:#113c39;z-index:2}
+#boot[hidden]{display:none}
+#boot img{width:min(22vw,18vh);max-width:180px}
+#boot h1{margin:0;font-size:clamp(22px,5vw,36px);letter-spacing:.08em}
+#boot p{margin:0;max-width:min(90vw,640px);overflow-wrap:anywhere}
+#boot progress{width:min(82vw,520px);accent-color:#ffbd58}
+#boot button{background:#ffc55f;border:0;border-radius:6px;padding:10px 24px;font:bold 18px system-ui;color:#273a37;cursor:pointer}
+#boot small{opacity:.8}
+#boot-error{color:#ffd0c0;min-height:1.2em}
+#toast{position:fixed;left:12px;bottom:12px;z-index:3;padding:8px 12px;border-radius:6px;background:#113c39dd;color:#fff0cb;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s;max-width:min(80vw,420px)}
+#toast.show{opacity:1}
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0" aria-label="餐餐餐廳遊戲畫面"></canvas>
+<div id="boot" role="status" aria-live="polite">
+  <img src="index.icon.png" alt="" onerror="this.hidden=true">
+  <h1>餐餐餐廳</h1>
+  <p id="boot-version">1.0.0.39 公開試玩版</p>
+  <progress id="boot-progress" max="1" value="0"></progress>
+  <p id="boot-msg">準備載入</p>
+  <p id="boot-error" role="alert"></p>
+  <button id="boot-retry" type="button" hidden>重新載入</button>
+  <small>公開試玩版 · 存檔只留在此瀏覽器 · 雲端服務未開放</small>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="mobile39.js?v=public39-2"></script>
+<script src="index.js"></script>
+<script>
 // WebGL forbids rebinding an index buffer as ARRAY_BUFFER. Route uploads through COPY_WRITE_BUFFER.
-const getContext=canvas.getContext.bind(canvas)
-canvas.getContext=function(type,...opts){
- const gl=getContext(type,...opts)
- if(type==='webgl2'&&gl&&!gl.rtUploads){
-  const elements=new WeakSet(),bind=gl.bindBuffer.bind(gl)
-  let copying=false
-  gl.bindBuffer=(t,b)=>{
-   if(t===gl.ELEMENT_ARRAY_BUFFER&&b)elements.add(b)
-   if(t===gl.ARRAY_BUFFER){
-    if(copying)bind(gl.COPY_WRITE_BUFFER,null)
-    copying=elements.has(b)
-    if(copying)t=gl.COPY_WRITE_BUFFER
-   }
-   bind(t,b)
-  }
-  for(const method of ['bufferData','bufferSubData']){
-   const upload=gl[method].bind(gl)
-   gl[method]=(t,...a)=>upload(copying&&t===gl.ARRAY_BUFFER?gl.COPY_WRITE_BUFFER:t,...a)
-  }
-  gl.rtUploads=true
- }
- return gl
-}
-const parts=["93ec2bee0b72bd3980f468242e8e8d6af5cb38536a73f4af2999bb78f1e6f966.bin", "f184fd9ebc05f7fb43346af3e05f9832a3783d86ab858a9613de6304e67790f7.bin", "1d5959dce9c850f1ed3a79ef2f75c16144c37e2542fa9620c4cf6907fd9dd4eb.bin", "118005f0651b23e53173508c2cccebd1b396fb0928ef414d69132fb806576618.bin", "caa4ae9d0f9a480b8ef12974d97c2a53512ac169cfcd5b81c99cbaf3a254ac0a.bin", "99940fa3f1fb8b54534b65b0d5c0f9dfebcf00d893da205bd32abea3322e5890.bin", "2b525434612231ab3cefb100d3d5651c9da605ada66a530138a05bc3d6eea94f.bin", "11d82eab929dc4ac3a4458387e543139d6ed6c785bb9851c426b098929db63ba.bin", "e665b1e576870d16fb17947a9857360948d81f12e9c4e10d0b48c70263ea078d.bin", "bb8acfa6ffab3d6bdf502510259c4cd7c8154bd0a1fd90700a05fd021be2b229.bin", "56382fc457f17d490db756ccfc43cb5f0c8e724b7dcd6a8935e08e47a6424d1a.bin", "74e43e8e538f2a392f7506ee4477c2f6be666bef71ee6863c0ee21ed17cb7e92.bin", "43f3c826d3fdd48018056417d8b40304d87ea92c3f6392d54710a89cf0715fd1.bin", "53f2b0432cb6cf61d6858e006cb7b1dfbac823356da50186406a5bf14c29141f.bin", "2a9d110f292ad2df455875f2385e483397bdd2a61e34caeec2c542cd4b30776f.bin", "b6156ee49d0b6d4b9a6e1035df15bf6d16c7bd0d1f0c0c3d655c9be3c03547a9.bin", "7a9eaef0865457027736f8b8b600473cf4a173870806a39735f8fc87260f8e5d.bin", "ad888337ccf920295aa602266c5c900106bd41f33d37d0d31192a2f909f129ee.bin", "83b23e5742840d6766058ae048f716da3f9a408a4c5244b67829ddac5106fb95.bin", "d3e471ac5758bb8518c0760d175a616b1f75538cad326b6ac5bea0e7c73855e5.bin", "85d38e68322cec06b3eddcd2814915420188425028065c27d11c395b4d2888e6.bin", "584ae2206c138c6998f88204c7cd21cb7eb71e9576d8e76d08333646f9fa17f2.bin", "25bac627fb0090ee673cfb4f9f64d2786bcfeca49b2bf668c4f2370794788aea.bin", "01b515dc49fb21ddc5c847531576b35acba585591a85fa988797b9c1cb20e2a3.bin", "705d3307453fced819af80555af5a503cec91fd1d4f7f7c71850aea717d8f7d9.bin", "dd91a5b673c06b32c8cccbe4ec16516ba736e146c75a442288dfb9585c1321f3.bin", "837ba270e1188024a572677ab13d60c8c1ccaa323e8ce37d2969513de19b0a86.bin"],total=440418528,bar=document.querySelector('progress'),btn=document.querySelector('button'),engine=new Engine({executable:'index',canvasResizePolicy:2,args:['--main-pack','index.pck']})
-async function load(){
- msg.textContent='載入引擎 · 首次約 '+Math.round(total/1e6/10)*10+' MB'
- await engine.init('index')
- let cache=await caches.open('RTTEST-37').catch(()=>null),buf=new Uint8Array(total),offset=0
- for(const file of parts){
- let r=await cache?.match(file),hit=!!r
- r=r||await fetch(file)
- if(!r.ok)throw Error(file)
- let bytes=await r.arrayBuffer()
- let hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),x=>x.toString(16).padStart(2,'0')).join('')
- if(file!==hash+'.bin'){await cache?.delete(file);throw Error('分包校驗失敗')}
- if(!hit&&cache)await cache.put(file,new Response(bytes)).catch(()=>{})
- buf.set(new Uint8Array(bytes),offset);offset+=bytes.byteLength
- bar.value=offset/total;msg.textContent='載入餐廳 '+Math.round(bar.value*100)+'% · '+Math.round(offset/1e6)+' MB'
- }
- engine.copyToFS('index.pck',buf);buf=null
- if(cache)for(const req of await cache.keys())if(!parts.includes(req.url.split('/').pop()))await cache.delete(req)
- msg.textContent='準備就緒';btn.hidden=false
- btn.onclick=()=>{document.querySelector('main').style.display='none';canvas.focus();engine.start().catch(fail)}
-}
-function fail(e){document.querySelector('main').style.display='grid';msg.textContent='載入失敗 · '+e;btn.hidden=false;btn.textContent='重新載入';btn.onclick=()=>location.reload()}
-load().catch(fail)
-</script></html>
-
+(() => {
+  const canvas = document.getElementById('canvas');
+  const getContext = canvas.getContext.bind(canvas);
+  canvas.getContext = function(type, ...opts) {
+    const gl = getContext(type, ...opts);
+    if (type === 'webgl2' && gl && !gl.rtUploads) {
+      const elements = new WeakSet(), bind = gl.bindBuffer.bind(gl);
+      let copying = false;
+      gl.bindBuffer = (target, buffer) => {
+        if (target === gl.ELEMENT_ARRAY_BUFFER && buffer) elements.add(buffer);
+        if (target === gl.ARRAY_BUFFER) {
+          if (copying) bind(gl.COPY_WRITE_BUFFER, null);
+          copying = elements.has(buffer);
+          if (copying) target = gl.COPY_WRITE_BUFFER;
+        }
+        bind(target, buffer);
+      };
+      for (const method of ['bufferData', 'bufferSubData']) {
+        const upload = gl[method].bind(gl);
+        gl[method] = (target, ...args) => upload(copying && target === gl.ARRAY_BUFFER ? gl.COPY_WRITE_BUFFER : target, ...args);
+      }
+      gl.rtUploads = true;
+    }
+    return gl;
+  };
+})();
+</script>
+<script src="loader.js?v=public39-2"></script>
+</body>
+</html>
