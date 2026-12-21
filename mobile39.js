@@ -1,7 +1,7 @@
 (function () {
   'use strict';
 
-  if (window.RTT39Mobile && String(window.RTT39Mobile.version || '').startsWith('mobile39-')) {
+  if (window.RTT39Mobile && String(window.RTT39Mobile.version || '').startsWith('mobile40-')) {
     return;
   }
 
@@ -17,7 +17,8 @@
     closing: false,
     blockGesture: false,
     openingGesture: null,
-    suppressResizeResetUntil: 0
+    suppressResizeResetUntil: 0,
+    nextEditId: 0
   };
   const DRAG_CANCEL_PX = 12;
   const diagnostics = {
@@ -132,6 +133,7 @@
     root.setAttribute('role', 'dialog');
     root.setAttribute('aria-modal', 'false');
     root.setAttribute('aria-hidden', 'true');
+    root.setAttribute('data-rtt-ui', '');
 
     label = document.createElement('label');
     label.className = 'rtt39-label';
@@ -222,7 +224,7 @@
     const active = state.active;
     diagnostics.cancels++;
     hideEditor(false);
-    sendTo(active.channel, { kind: 'cancel', id: active.id });
+    sendTo(active.channel, { kind: 'cancel', id: active.id, editId: active.editId });
   }
 
   function focusCanvas() {
@@ -371,7 +373,7 @@
     if (state.active) {
       return false;
     }
-    state.active = Object.assign({ channel: channel }, field);
+    state.active = Object.assign({ channel: channel, editId: ++state.nextEditId }, field);
     state.composing = false;
     state.pendingFinish = null;
     state.closing = false;
@@ -394,7 +396,7 @@
       input.setSelectionRange(end, end);
     } catch (_) {}
     diagnostics.opens++;
-    sendTo(channel, { kind: 'open', id: field.id });
+    sendTo(channel, { kind: 'open', id: field.id, editId: state.active.editId });
     return true;
   }
 
@@ -421,10 +423,10 @@
     state.closing = false;
     if (result === 'commit') {
       diagnostics.commits++;
-      sendTo(active.channel, { kind: 'commit', id: active.id, value: value });
+      sendTo(active.channel, { kind: 'commit', id: active.id, value: value, editId: active.editId });
     } else {
       diagnostics.cancels++;
-      sendTo(active.channel, { kind: 'cancel', id: active.id });
+      sendTo(active.channel, { kind: 'cancel', id: active.id, editId: active.editId });
     }
   }
 
@@ -642,8 +644,15 @@
     event.stopImmediatePropagation();
   }
 
+  function isHostUiTarget(target) {
+    return !!(target && typeof target.closest === 'function' && target.closest('[data-rtt-ui]'));
+  }
+
   function onTouchStart(event) {
     if (!event.isTrusted) {
+      return;
+    }
+    if (isHostUiTarget(event.target)) {
       return;
     }
     const count = event.touches.length;
@@ -684,6 +693,9 @@
     if (!event.isTrusted || !state.blockGesture) {
       return;
     }
+    if (isHostUiTarget(event.target)) {
+      return;
+    }
     const opening = state.openingGesture;
     if (opening && state.active) {
       const touches = Array.from(event.touches || []);
@@ -703,6 +715,9 @@
 
   function onTouchEndOrCancel(phase, event) {
     if (!event.isTrusted) {
+      return;
+    }
+    if (isHostUiTarget(event.target)) {
       return;
     }
     sendTouch(phase, event.touches.length);
@@ -792,7 +807,7 @@
   window.addEventListener('scroll', positionEditor, { passive: true });
 
   window.RTT39Mobile = {
-    version: 'mobile39-cloud-1',
+    version: 'mobile40-dom-1',
     bind: bind,
     bindPrivate: bindPrivate,
     fields: fields,
@@ -805,6 +820,7 @@
         nativeCapable: canNativeEdit(),
         editing: !!state.active,
         id: state.active ? state.active.id : null,
+        editId: state.active ? state.active.editId : null,
         kind: state.active ? state.active.kind : null,
         composing: state.composing,
         fields: state.fields.length,

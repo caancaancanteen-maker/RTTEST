@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <link rel="icon" href="index.icon.png">
-<title>餐餐餐廳 · 1.0.0.39 公開試玩版</title>
+<title>餐餐餐廳 · 1.0.0.40 公開試玩版</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;font:17px system-ui,sans-serif}
@@ -20,6 +20,32 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
 #boot-error{color:#ffd0c0;min-height:1.2em}
 #toast{position:fixed;left:12px;bottom:12px;z-index:3;padding:8px 12px;border-radius:6px;background:#113c39dd;color:#fff0cb;font-size:14px;pointer-events:none;opacity:0;transition:opacity .2s;max-width:min(80vw,420px)}
 #toast.show{opacity:1}
+#diagnostics-open{position:fixed;top:max(8px,env(safe-area-inset-top));right:max(8px,env(safe-area-inset-right));z-index:5;min-height:44px;padding:6px 12px;border:1px solid #ffbd58aa;border-radius:999px;background:#113c39;color:#fff0cb;font:600 13px system-ui,sans-serif;touch-action:manipulation}
+#diagnostics-open[hidden]{display:none}
+#diagnostics-open:focus-visible,#diagnostics-close:focus-visible,#diagnostics-clear:focus-visible{outline:3px solid #ffbd58;outline-offset:2px}
+#diagnostics-panel{position:fixed;inset:0;z-index:10;display:grid;place-items:center;padding:16px;background:#071c1bd9;overscroll-behavior:contain;touch-action:pan-y}
+#diagnostics-panel[hidden]{display:none}
+#diagnostics-panel .diag-card{width:min(94vw,720px);max-height:88vh;max-height:88dvh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:18px;border:2px solid #ffbd58;border-radius:12px;background:#113c39;box-shadow:0 18px 60px #000b;color:#fff0cb;font:15px/1.5 system-ui,sans-serif}
+#diagnostics-panel h2{margin:0 0 8px;font-size:20px}
+#diagnostics-panel p{margin:0 0 10px}
+#diagnostics-overview{margin:0 0 12px;padding:12px;border-radius:8px;background:#071c1be6;color:#fff0cb;font:15px/1.55 system-ui,sans-serif;white-space:pre-wrap;overflow-wrap:anywhere;max-height:34vh;max-height:34dvh;overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
+#diagnostics-tech{margin:0 0 12px;border-top:1px solid #ffbd5844;padding-top:8px}
+#diagnostics-tech summary{min-height:44px;display:flex;align-items:center;cursor:pointer;color:#ffda9c;font-weight:600;touch-action:manipulation}
+#diagnostics-summary{margin:4px 0 0;max-height:38vh;max-height:38dvh;overflow:auto;overscroll-behavior:contain;padding:12px;border-radius:8px;background:#071c1be6;color:#fff0cb;font:12px/1.45 ui-monospace,Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+#diagnostics-panel .diag-actions{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}
+#diagnostics-panel button{min-height:44px;padding:8px 16px;border:0;border-radius:7px;background:#ffbd58;color:#17312e;font:700 15px system-ui,sans-serif;touch-action:manipulation}
+#diagnostics-clear{background:#376b65;color:#fff0cb}
+@media (max-height:500px){
+  #diagnostics-panel{padding:8px}
+  #diagnostics-panel .diag-card{padding:12px 16px;max-height:94vh;max-height:94dvh}
+  #diagnostics-panel h2{margin-bottom:3px;font-size:18px}
+  #diagnostics-panel p{margin-bottom:6px;font-size:13px;line-height:1.35}
+  #diagnostics-overview{max-height:29vh;max-height:29dvh;margin-bottom:6px;padding:8px 10px;font-size:13px;line-height:1.4}
+  #diagnostics-tech{margin-bottom:6px;padding-top:2px}
+  #diagnostics-tech summary{min-height:36px}
+  #diagnostics-summary{max-height:25vh;max-height:25dvh;padding:8px 10px}
+  #diagnostics-panel button{min-height:40px;padding:6px 14px}
+}
 </style>
 </head>
 <body>
@@ -27,7 +53,7 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
 <div id="boot" role="status" aria-live="polite">
   <img src="index.icon.png" alt="" onerror="this.hidden=true">
   <h1>餐餐餐廳</h1>
-  <p id="boot-version">1.0.0.39 公開試玩版</p>
+  <p id="boot-version">1.0.0.40 公開試玩版</p>
   <progress id="boot-progress" max="1" value="0"></progress>
   <p id="boot-msg">準備載入</p>
   <p id="boot-error" role="alert"></p>
@@ -35,7 +61,23 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   <small>公開試玩版 · 存檔只留在此瀏覽器 · 雲端服務未開放</small>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
-<script src="mobile39.js?v=public39-2"></script>
+<button id="diagnostics-open" type="button" data-rtt-ui aria-controls="diagnostics-panel" aria-expanded="false" hidden disabled>載入診斷</button>
+<div id="diagnostics-panel" data-rtt-ui hidden role="dialog" aria-modal="true" aria-labelledby="diagnostics-title">
+  <div class="diag-card" role="document">
+    <h2 id="diagnostics-title">載入診斷</h2>
+    <p>只保留在這一部裝置，不會自動上傳；不記錄輸入文字、帳密、票據或存檔正文。</p>
+    <div id="diagnostics-overview"></div>
+    <details id="diagnostics-tech">
+      <summary>技術明細</summary>
+      <pre id="diagnostics-summary"></pre>
+    </details>
+    <div class="diag-actions">
+      <button id="diagnostics-clear" type="button">清除本機診斷</button>
+      <button id="diagnostics-close" type="button">關閉</button>
+    </div>
+  </div>
+</div>
+<script src="mobile39.js?v=public40-1"></script>
 <script src="index.js"></script>
 <script>
 // WebGL forbids rebinding an index buffer as ARRAY_BUFFER. Route uploads through COPY_WRITE_BUFFER.
@@ -66,6 +108,6 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   };
 })();
 </script>
-<script src="loader.js?v=public39-2"></script>
+<script src="loader.js?v=public40-1"></script>
 </body>
 </html>

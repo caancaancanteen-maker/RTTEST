@@ -17,6 +17,12 @@
     cacheName: 'rtt39-public39-2-assets-v1',
     metaKey: 'rtt39.public39-2.meta.v1',
     forceKey: 'rtt39.public39-2.force.v1',
+    diagKey: 'rtt40.reload-diagnostics.v1',
+    diagMaxSessions: 8,
+    diagMaxEvents: 48,
+    diagActivityGapMs: 30000,
+    prefetchConcurrency: 6,
+    prefetchRetainMs: 1500,
     startupPrefetch: [],
     showToast: true
   }, TEST_CONFIG);
@@ -38,7 +44,7 @@
   }
 
   const metrics = {
-    loader: 'web39-loader-public39-2',
+    loader: 'web40-loader-public40-r3-public-1',
     startedAt: new Date().toISOString(),
     networkRequests: 0,
     networkBytes: 0,
@@ -93,6 +99,668 @@
   let pendingPackRequests = new Map();
   let activeManifestName = '';
 
+  const diag = {
+    store: null,
+    session: null,
+    startedMs: 0,
+    activityTimer: 0,
+    lastEventMs: 0,
+    uiBound: false,
+    returnFocus: null
+  };
+
+  function diagSafeToken(value, fallback) {
+    const token = String(value || '').replace(/[^A-Za-z0-9_.-]/g, '-').replace(/-+/g, '-').slice(0, 48);
+    return token || fallback;
+  }
+
+  function diagReadStore() {
+    try {
+      const raw = localStorage.getItem(CFG.diagKey);
+      if (!raw) {
+        return { schema: 1, sessions: [] };
+      }
+      const parsed = JSON.parse(raw);
+      if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.sessions)) {
+        return { schema: 1, sessions: [] };
+      }
+      return {
+        schema: 1,
+        sessions: parsed.sessions.filter((item) => item && typeof item === 'object').slice(0, CFG.diagMaxSessions)
+      };
+    } catch (_) {
+      return { schema: 1, sessions: [] };
+    }
+  }
+
+  function diagPersist() {
+    if (!diag.session || !diag.store) {
+      return false;
+    }
+    try {
+      localStorage.setItem(CFG.diagKey, JSON.stringify(diag.store));
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function diagAddEvent(type, code, phase) {
+    const session = diag.session;
+    if (!session) {
+      return;
+    }
+    const event = {
+      at: new Date().toISOString(),
+      type: diagSafeToken(type, 'event')
+    };
+    if (code) {
+      event.code = diagSafeToken(code, 'unknown');
+    }
+    if (phase) {
+      event.phase = diagSafeToken(phase, 'unknown');
+    }
+    session.events.push(event);
+    if (session.events.length > CFG.diagMaxEvents) {
+      session.events.splice(0, session.events.length - CFG.diagMaxEvents);
+    }
+  }
+
+  function diagRefreshIfOpen() {
+    const panel = $('diagnostics-panel');
+    if (panel && !panel.hidden) {
+      diagRender();
+    }
+  }
+
+  function diagNavigationInfo() {
+    try {
+      const entry = performance.getEntriesByType('navigation')[0];
+      if (entry && typeof entry.type === 'string') {
+        return {
+          type: diagSafeToken(entry.type, 'navigate'),
+          sameTabReload: entry.type === 'reload'
+        };
+      }
+    } catch (_) {}
+    return { type: 'unknown', sameTabReload: null };
+  }
+
+  function diagRecordStage(name) {
+    const session = diag.session;
+    if (!session) {
+      return;
+    }
+    const stage = diagSafeToken(name, 'unknown');
+    session.phase = stage;
+    if (stage === 'running' && session.outcome !== 'failed') {
+      session.outcome = 'running';
+    }
+    session.stages.push({
+      name: stage,
+      elapsedMs: Math.max(0, Math.round(nowMs() - diag.startedMs))
+    });
+    if (session.stages.length > CFG.diagMaxEvents) {
+      session.stages.splice(0, session.stages.length - CFG.diagMaxEvents);
+    }
+    diagAddEvent('stage', stage);
+    diagPersist();
+    diagRefreshIfOpen();
+  }
+
+  function diagRecordMark(name) {
+    if (!diag.session) {
+      return;
+    }
+    diagAddEvent('mark', diagSafeToken(name, 'unknown'));
+    diagPersist();
+  }
+
+  function diagRetry(code) {
+    if (!diag.session) {
+      return;
+    }
+    const safeCode = diagSafeToken(code, 'network');
+    diag.session.retryCount++;
+    diag.session.retryCodes[safeCode] = (diag.session.retryCodes[safeCode] || 0) + 1;
+    diagAddEvent('retry', safeCode);
+    diagPersist();
+    diagRefreshIfOpen();
+  }
+
+  function diagFallback(fromReleaseId) {
+    if (!diag.session) {
+      return;
+    }
+    diag.session.fallbackUsed = true;
+    diag.session.fallbackFrom = diagSafeToken(fromReleaseId, 'unknown');
+    diagAddEvent('fallback', 'release-fallback');
+    diagPersist();
+    diagRefreshIfOpen();
+  }
+
+  function diagBindRelease(manifest) {
+    if (!diag.session || !manifest) {
+      return;
+    }
+    diag.session.releaseId = diagSafeToken(manifest.releaseId, 'unknown');
+    diag.session.gameVersion = diagSafeToken(manifest.gameVersion, 'unknown');
+    diagPersist();
+  }
+
+  function diagError(kind, phase) {
+    const session = diag.session;
+    if (!session) {
+      return;
+    }
+    const safeKind = diagSafeToken(kind, 'error');
+    if (safeKind === 'script') {
+      session.scriptErrors++;
+    } else if (safeKind === 'rejection') {
+      session.unhandledRejections++;
+    } else if (safeKind === 'loader') {
+      session.loaderErrors++;
+    }
+    diagAddEvent('error', safeKind, phase);
+    diagPersist();
+  }
+
+  function diagFail(err, bootPhase) {
+    const session = diag.session;
+    if (!session || session.outcome === 'failed') {
+      return;
+    }
+    let failure = (err && typeof err.phase === 'string' && err.phase)
+      || bootPhase || 'boot';
+    if (failure === 'manifest-failed') {
+      failure = 'manifest-fetch';
+    }
+    session.outcome = 'failed';
+    session.failedAt = new Date().toISOString();
+    session.failedPhase = diagSafeToken(failure, 'boot');
+    session.failedCode = diagSafeToken((err && err.code) || 'error', 'error');
+    diagAddEvent('failure', session.failedPhase);
+    diagPersist();
+    diagRefreshIfOpen();
+  }
+
+  function diagWebgl(kind) {
+    if (!diag.session) {
+      return;
+    }
+    if (kind === 'lost') {
+      diag.session.webglContextLost++;
+    } else {
+      diag.session.webglContextRestored++;
+    }
+    diagAddEvent('webgl', kind);
+    diagPersist();
+  }
+
+  function diagVisibility(hidden) {
+    if (!diag.session) {
+      return;
+    }
+    diag.session.visibilityChanges++;
+    diagAddEvent('visibility', hidden ? 'hidden' : 'visible');
+    diagPersist();
+  }
+
+  function diagFreeze() {
+    if (!diag.session) {
+      return;
+    }
+    diagAddEvent('lifecycle', 'freeze');
+    diagPersist();
+  }
+
+  function diagActivity(kind) {
+    if (!diag.session) {
+      return;
+    }
+    const now = Date.now();
+    diag.session.lastActivity = {
+      at: new Date(now).toISOString(),
+      kind: diagSafeToken(kind, 'activity')
+    };
+    if (!diag.lastEventMs || now - diag.lastEventMs >= CFG.diagActivityGapMs) {
+      diag.lastEventMs = now;
+      diagAddEvent('activity', diag.session.lastActivity.kind);
+    }
+    if (!diag.activityTimer) {
+      diag.activityTimer = setTimeout(() => {
+        diag.activityTimer = 0;
+        diagPersist();
+      }, 2000);
+    }
+  }
+
+  function diagEnd(reason) {
+    if (!diag.session || diag.session.endedAt) {
+      return;
+    }
+    diag.session.endedAt = new Date().toISOString();
+    diag.session.endReason = diagSafeToken(reason, 'pagehide');
+    diagPersist();
+  }
+
+  function diagStartSession() {
+    diag.store = diagReadStore();
+    diag.startedMs = nowMs();
+    const navigationInfo = diagNavigationInfo();
+    const session = {
+      id: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9),
+      startedAt: new Date().toISOString(),
+      releaseId: null,
+      gameVersion: null,
+      navigation: navigationInfo,
+      phase: 'script-init',
+      outcome: 'loading',
+      failedAt: null,
+      failedPhase: null,
+      failedCode: null,
+      stages: [],
+      retryCount: 0,
+      retryCodes: {},
+      fallbackUsed: false,
+      fallbackFrom: null,
+      visibilityChanges: 0,
+      webglContextLost: 0,
+      webglContextRestored: 0,
+      scriptErrors: 0,
+      unhandledRejections: 0,
+      loaderErrors: 0,
+      lastActivity: null,
+      events: [],
+      endedAt: null,
+      endReason: null
+    };
+    diag.session = session;
+    diag.store.sessions.unshift(session);
+    diag.store.sessions = diag.store.sessions.slice(0, CFG.diagMaxSessions);
+    diagRecordStage('script-init');
+    setTimeout(() => {
+      const ua = navigator.userActivation;
+      if (ua) {
+        session.userActivation = {
+          hasBeenActive: !!ua.hasBeenActive,
+          isActive: !!ua.isActive
+        };
+        diagPersist();
+      }
+    }, 0);
+  }
+
+  function diagDescribe(session, current) {
+    const stages = Array.isArray(session.stages) ? session.stages.slice(-CFG.diagMaxEvents) : [];
+    return {
+      current: current,
+      state: session.endedAt ? 'ended' : (current ? 'current' : 'no-end-record'),
+      startedAt: session.startedAt || null,
+      endedAt: session.endedAt || null,
+      endReason: session.endReason || null,
+      releaseId: session.releaseId || null,
+      gameVersion: session.gameVersion || null,
+      navigationType: session.navigation && session.navigation.type ? session.navigation.type : 'unknown',
+      sameTabReload: session.navigation && typeof session.navigation.sameTabReload === 'boolean'
+        ? session.navigation.sameTabReload : null,
+      phase: session.phase || null,
+      outcome: session.outcome || (session.phase === 'running' ? 'running' : 'loading'),
+      failedAt: session.failedAt || null,
+      failedPhase: session.failedPhase || null,
+      failedCode: session.failedCode || null,
+      stages: stages.map((item) => ({ name: item.name, elapsedMs: item.elapsedMs })),
+      retryCount: Number(session.retryCount) || 0,
+      retryCodes: session.retryCodes && typeof session.retryCodes === 'object' ? session.retryCodes : {},
+      fallbackUsed: !!session.fallbackUsed,
+      fallbackFrom: session.fallbackFrom || null,
+      visibilityChanges: Number(session.visibilityChanges) || 0,
+      webglContextLost: Number(session.webglContextLost) || 0,
+      webglContextRestored: Number(session.webglContextRestored) || 0,
+      scriptErrors: Number(session.scriptErrors) || 0,
+      unhandledRejections: Number(session.unhandledRejections) || 0,
+      loaderErrors: Number(session.loaderErrors) || 0,
+      lastActivity: session.lastActivity || null,
+      events: Array.isArray(session.events) ? session.events.slice(-CFG.diagMaxEvents) : []
+    };
+  }
+
+  function diagSummary() {
+    const current = diag.session;
+    const previous = diag.store && current
+      ? diag.store.sessions.find((item) => item && item.id !== current.id) || null
+      : null;
+    let previousText = '沒有上一次載入紀錄。';
+    if (previous) {
+      previousText = previous.endedAt
+        ? '上一次有頁面離開紀錄（' + diagSafeToken(previous.endReason || 'pagehide', 'pagehide') + '）。'
+        : '上一次沒有正常結束紀錄，原因未明。';
+    }
+    return {
+      schema: 1,
+      generatedAt: new Date().toISOString(),
+      storage: 'local-only-bounded-no-upload',
+      previousText: previousText,
+      current: current ? diagDescribe(current, true) : null,
+      previous: previous ? diagDescribe(previous, false) : null,
+      note: '只保留最近有限次載入；不記錄輸入文字、帳密、票據或存檔正文，不會自動上傳。'
+    };
+  }
+
+  const DIAG_STAGE_LABELS = Object.freeze({
+    'script-init': '啟動指令碼',
+    'storage-init': '準備本機儲存',
+    'manifest-fetch': '檢查版本清單',
+    'asset-fetch': '下載引擎或首包',
+    manifestSelected: '選定版本',
+    bootAssetsReady: '引擎及首包已驗證',
+    engineInitStart: '初始化引擎',
+    engineInitDone: '引擎初始化完成',
+    coreCopied: '首包交給引擎',
+    engineStartDone: '引擎啟動完成',
+    running: '遊戲可操作',
+    home: '主畫面就緒'
+  });
+
+  function diagClock(iso) {
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) {
+      return '時間未明';
+    }
+    try {
+      return date.toLocaleTimeString('zh-HK', { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch (_) {
+      return date.toISOString().slice(11, 19);
+    }
+  }
+
+  function diagSeconds(ms) {
+    return (Math.max(0, Number(ms) || 0) / 1000).toFixed(2) + ' 秒';
+  }
+
+  function diagReadable(summary) {
+    const current = summary.current;
+    if (!current) {
+      return '本次尚未有載入紀錄。\n' + summary.previousText;
+    }
+    const stages = current.stages || [];
+    const elapsedMs = Date.parse(summary.generatedAt) - Date.parse(current.startedAt);
+    const isFailed = current.outcome === 'failed';
+    const isRunning = current.outcome === 'running';
+    const lines = [];
+    if (isFailed) {
+      const failedLabel = DIAG_STAGE_LABELS[current.failedPhase] || current.failedPhase || '未明';
+      lines.push('本次狀態：載入失敗（' + failedLabel + '）');
+      lines.push('失敗階段：' + failedLabel + '（' + (current.failedPhase || 'unknown') + '）');
+      lines.push('重新載入：請檢查網絡連線，然後按畫面「重新載入」按鈕或重新整理此頁。');
+    } else {
+      const phaseLabel = DIAG_STAGE_LABELS[current.phase] || current.phase;
+      lines.push('本次狀態：' + (isRunning ? '已可操作' : '載入中') + '（' + phaseLabel + '）');
+    }
+    lines.push('開始時間：' + diagClock(current.startedAt)
+      + (Number.isFinite(elapsedMs) ? ' · 至今 ' + diagSeconds(elapsedMs) : ''));
+    if (current.releaseId) {
+      lines.push('版本：' + (current.gameVersion || '未明') + ' · ' + current.releaseId);
+    }
+    if (stages.length) {
+      const shown = stages.slice(-8);
+      lines.push('階段：' + (stages.length > shown.length ? '… → ' : '')
+        + shown.map((item) => (DIAG_STAGE_LABELS[item.name] || item.name) + ' ' + diagSeconds(item.elapsedMs)).join(' → '));
+      const last = stages[stages.length - 1];
+      lines.push('最近階段：' + (DIAG_STAGE_LABELS[last.name] || last.name) + ' · 載入後 ' + diagSeconds(last.elapsedMs));
+    }
+    const issues = [];
+    if (current.retryCount) {
+      issues.push('重試 ' + current.retryCount + ' 次');
+    }
+    if (current.fallbackUsed) {
+      issues.push('曾改用備用版本');
+    }
+    if (current.scriptErrors || current.unhandledRejections || current.loaderErrors) {
+      issues.push('指令碼 ' + current.scriptErrors + ' · 未處理承諾 ' + current.unhandledRejections + ' · 載入 ' + current.loaderErrors);
+    }
+    if (current.webglContextLost || current.webglContextRestored) {
+      issues.push('WebGL 失去 ' + current.webglContextLost + '／復原 ' + current.webglContextRestored);
+    }
+    lines.push('異常：' + (issues.length ? issues.join('；') : '未記錄重試、回退、WebGL 或指令碼異常'));
+    if (current.lastActivity && current.lastActivity.at) {
+      lines.push('最後活動：' + diagClock(current.lastActivity.at) + ' · ' + current.lastActivity.kind);
+    }
+    lines.push(summary.previousText);
+    return lines.join('\n');
+  }
+
+  function diagSetEntryVisible(visible) {
+    const button = $('diagnostics-open');
+    if (!button) {
+      return;
+    }
+    button.hidden = !visible;
+    button.disabled = !visible;
+    if (!visible) {
+      button.setAttribute('aria-expanded', 'false');
+    }
+  }
+
+  function diagClose() {
+    const panel = $('diagnostics-panel');
+    const button = $('diagnostics-open');
+    const restore = diag.returnFocus;
+    diag.returnFocus = null;
+    if (panel) {
+      panel.hidden = true;
+    }
+    if (button) {
+      button.setAttribute('aria-expanded', 'false');
+    }
+    let target = restore;
+    if (!target || !target.isConnected || target.disabled || typeof target.focus !== 'function') {
+      target = (button && !button.hidden && !button.disabled) ? button : $('canvas');
+    }
+    if (target) {
+      try { target.focus({ preventScroll: true }); } catch (_) {}
+    }
+  }
+
+  function diagRender() {
+    const output = $('diagnostics-summary');
+    const overview = $('diagnostics-overview');
+    const summary = diagSummary();
+    if (overview) {
+      overview.textContent = diagReadable(summary);
+    }
+    if (output) {
+      output.textContent = JSON.stringify(summary, null, 2);
+    }
+    return summary;
+  }
+
+  function diagOpen(invoker) {
+    const panel = $('diagnostics-panel');
+    const button = $('diagnostics-open');
+    if (!panel) {
+      return null;
+    }
+    const wasHidden = panel.hidden;
+    if (wasHidden) {
+      let opener = invoker && invoker.currentTarget && invoker.currentTarget !== panel
+        ? invoker.currentTarget : null;
+      if (!opener) {
+        const active = document.activeElement;
+        opener = active && active !== document.body && active !== document.documentElement && !panel.contains(active)
+          ? active : ($('canvas') || (button && !button.hidden ? button : null));
+      }
+      diag.returnFocus = opener && opener !== panel && typeof opener.focus === 'function' ? opener : null;
+      const tech = $('diagnostics-tech');
+      if (tech) {
+        tech.open = false;
+      }
+    }
+    diagRender();
+    panel.hidden = false;
+    if (button) {
+      button.setAttribute('aria-expanded', 'true');
+    }
+    const close = $('diagnostics-close');
+    if (close) {
+      try { close.focus({ preventScroll: true }); } catch (_) {}
+    }
+    return diagSummary();
+  }
+
+  function diagClear() {
+    if (!diag.session || !diag.store) {
+      return false;
+    }
+    diag.session.events.length = 0;
+    diag.session.stages.length = 0;
+    diag.session.retryCount = 0;
+    diag.session.retryCodes = {};
+    diag.session.fallbackUsed = false;
+    diag.session.fallbackFrom = null;
+    diag.session.visibilityChanges = 0;
+    diag.session.webglContextLost = 0;
+    diag.session.webglContextRestored = 0;
+    diag.session.scriptErrors = 0;
+    diag.session.unhandledRejections = 0;
+    diag.session.loaderErrors = 0;
+    diag.session.lastActivity = null;
+    diag.store.sessions = [diag.session];
+    diagPersist();
+    diagRender();
+    return true;
+  }
+
+  function initDiagnostics() {
+    if (diag.session) {
+      return;
+    }
+    diagStartSession();
+    document.addEventListener('visibilitychange', () => diagVisibility(document.hidden));
+    document.addEventListener('freeze', diagFreeze);
+    window.addEventListener('pagehide', (event) => {
+      if (event && event.persisted) {
+        diagAddEvent('lifecycle', 'pagehide-bfcache');
+        diagPersist();
+      } else {
+        diagEnd('pagehide');
+      }
+    });
+    if ('PointerEvent' in window) {
+      window.addEventListener('pointerdown', (event) => {
+        if (event && event.isTrusted) {
+          diagActivity('pointer');
+        }
+      }, { capture: true, passive: true });
+    } else {
+      window.addEventListener('touchstart', (event) => {
+        if (event && event.isTrusted) {
+          diagActivity('touch');
+        }
+      }, { capture: true, passive: true });
+    }
+    window.addEventListener('keydown', (event) => {
+      if (event && event.isTrusted) {
+        diagActivity('key');
+      }
+    }, { capture: true, passive: true });
+    const canvas = $('canvas');
+    if (canvas) {
+      canvas.addEventListener('webglcontextlost', () => diagWebgl('lost'));
+      canvas.addEventListener('webglcontextrestored', () => diagWebgl('restored'));
+    }
+    const button = $('diagnostics-open');
+    const close = $('diagnostics-close');
+    const clear = $('diagnostics-clear');
+    const panel = $('diagnostics-panel');
+    if (button) {
+      button.addEventListener('click', diagOpen);
+      button.setAttribute('aria-expanded', 'false');
+    }
+    if (close) {
+      close.addEventListener('click', diagClose);
+    }
+    if (clear) {
+      clear.addEventListener('click', diagClear);
+    }
+    if (panel) {
+      panel.addEventListener('click', (event) => {
+        if (event.target === panel) {
+          diagClose();
+        }
+      });
+    }
+    // Registered before Godot starts, so a focused DOM dialog owns keyboard
+    // events. Escape closes only this dialog and never the paused game settings.
+    window.addEventListener('keydown', (event) => {
+      const currentPanel = $('diagnostics-panel');
+      if (!currentPanel || currentPanel.hidden) {
+        return;
+      }
+      event.stopImmediatePropagation();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        diagClose();
+        return;
+      }
+      if (event.key === 'Tab') {
+        const focusables = Array.from(currentPanel.querySelectorAll('summary, button:not([disabled])'))
+          .filter((item) => !item.hidden && item.getClientRects().length > 0);
+        event.preventDefault();
+        if (!focusables.length) {
+          return;
+        }
+        const first = focusables[0];
+        const last = focusables[focusables.length - 1];
+        const active = document.activeElement;
+        const index = focusables.indexOf(active);
+        let next;
+        if (index < 0) {
+          next = event.shiftKey ? last : first;
+        } else {
+          next = focusables[(index + (event.shiftKey ? -1 : 1) + focusables.length) % focusables.length];
+        }
+        next.focus({ preventScroll: true });
+        return;
+      }
+      if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) {
+        const target = event.target;
+        const control = target && target.closest ? target.closest('button') : null;
+        if (control && currentPanel.contains(control) && !control.disabled) {
+          event.preventDefault();
+          control.click();
+          return;
+        }
+        const summary = target && target.closest ? target.closest('#diagnostics-tech > summary') : null;
+        if (summary && currentPanel.contains(summary)) {
+          event.preventDefault();
+          summary.parentElement.open = !summary.parentElement.open;
+        }
+      }
+    }, { capture: true });
+    window.addEventListener('keyup', (event) => {
+      const currentPanel = $('diagnostics-panel');
+      if (!currentPanel || currentPanel.hidden) {
+        return;
+      }
+      event.stopImmediatePropagation();
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+      }
+    }, { capture: true });
+    document.addEventListener('focusin', (event) => {
+      const currentPanel = $('diagnostics-panel');
+      if (!currentPanel || currentPanel.hidden || currentPanel.contains(event.target)) {
+        return;
+      }
+      const closeButton = $('diagnostics-close');
+      if (closeButton) {
+        try { closeButton.focus({ preventScroll: true }); } catch (_) {}
+      }
+    });
+    diag.uiBound = true;
+  }
+
   function emitEvent(event) {
     const payload = Object.assign({
       seq: ++state.seq,
@@ -142,6 +810,7 @@
     if (boot) {
       boot.hidden = !visible;
     }
+    diagSetEntryVisible(false);
   }
 
   function uiMessage(text) {
@@ -156,7 +825,7 @@
     if (!el || !manifest) {
       return;
     }
-    el.textContent = (manifest.gameVersion || '1.0.0.39') + ' · 公開試玩版';
+    el.textContent = (manifest.gameVersion || '1.0.0.40') + ' · 公開試玩版';
   }
 
   function uiProgress(loaded, total, suffix) {
@@ -176,7 +845,10 @@
   function uiError(err, prefix) {
     const box = $('boot-error');
     const btn = $('boot-retry');
+    diagFail(err, state.phase);
+    diagError('loader', (err && (err.code || err.phase)) || 'boot');
     uiSetBoot(true);
+    diagSetEntryVisible(true);
     if (box) {
       box.textContent = (prefix || '載入失敗') + ' · ' + (err && err.message ? err.message : String(err));
     }
@@ -732,36 +1404,63 @@
       let buffer;
       if (response.body && typeof response.body.getReader === 'function') {
         const reader = response.body.getReader();
-        const chunks = [];
+        const preallocated = expected > 0 ? new Uint8Array(expected) : null;
+        const chunks = preallocated ? null : [];
         let loaded = 0;
-        while (true) {
-          const item = await reader.read();
-          if (item.done) {
-            break;
-          }
-          if (item.value && item.value.byteLength) {
-            chunks.push(item.value);
-            loaded += item.value.byteLength;
-            if (typeof options.onProgress === 'function') {
-              options.onProgress(loaded, total);
+        try {
+          while (true) {
+            const item = await reader.read();
+            if (item.done) {
+              break;
+            }
+            if (item.value && item.value.byteLength) {
+              const incoming = item.value.byteLength;
+              if (preallocated) {
+                if (loaded + incoming > preallocated.byteLength) {
+                  try { await reader.cancel(); } catch (_) {}
+                  throw Object.assign(new Error('下載大小超出預期'), { code: 'size', retryable: true });
+                }
+                preallocated.set(item.value, loaded);
+              } else {
+                chunks.push(item.value);
+              }
+              loaded += incoming;
+              if (typeof options.onProgress === 'function') {
+                options.onProgress(loaded, total);
+              }
             }
           }
+        } finally {
+          try { reader.releaseLock(); } catch (_) {}
         }
-        const merged = new Uint8Array(loaded);
-        let offset = 0;
-        for (const chunk of chunks) {
-          merged.set(chunk, offset);
-          offset += chunk.byteLength;
+        if (preallocated) {
+          if (loaded !== preallocated.byteLength) {
+            throw Object.assign(new Error('下載大小不符：' + loaded + ' ≠ ' + preallocated.byteLength), {
+              code: 'size',
+              retryable: true
+            });
+          }
+          buffer = preallocated.buffer;
+        } else {
+          const merged = new Uint8Array(loaded);
+          let offset = 0;
+          for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+          }
+          chunks.length = 0;
+          buffer = merged.buffer;
         }
-        buffer = merged.buffer;
       } else {
         buffer = await response.arrayBuffer();
         if (typeof options.onProgress === 'function') {
           options.onProgress(buffer.byteLength, total || buffer.byteLength);
         }
       }
-      metrics.networkRequests++;
-      metrics.networkBytes += buffer.byteLength;
+      if (!options.deferMetrics) {
+        metrics.networkRequests++;
+        metrics.networkBytes += buffer.byteLength;
+      }
       return {
         buffer,
         headers: {
@@ -790,6 +1489,7 @@
         lastErr = err;
         if (attempt < attempts && err.retryable !== false) {
           metrics.retries++;
+          diagRetry((err && err.code) || 'network');
           await delay(Math.min(CFG.maxRetryDelayMs, CFG.retryBaseMs * Math.pow(2, attempt - 1)));
           continue;
         }
@@ -803,7 +1503,10 @@
   const assetLast = new Map();
   const assetSubs = new Map();
   const assetSizes = new Map();
+  const assetConsumers = new Map();
   const prefetchedAssets = new Map();
+  const prefetchQueue = [];
+  const prefetchQueued = new Map();
   let prefetchScanPromise = null;
   let markedNames = new Set();
   const firstMarkMs = new Map();
@@ -853,6 +1556,53 @@
     return cached;
   }
 
+  function prefetchLimit() {
+    return Math.max(1, Math.min(8, Number(CFG.prefetchConcurrency) || 2));
+  }
+
+  function startStartupPrefetch(job) {
+    const { id, asset, url } = job;
+    const started = nowMs();
+    metrics.prefetch.armed.push({ id, sha256: asset.sha256, size: asset.size, at: Math.round(started) });
+    // One bounded look-ahead window. A slot is held until the foreground
+    // consumes the prefetched bytes, so completed-but-unused buffers cannot
+    // accumulate for every startup pack at once.
+    const request = fetchBufferOnce(url, {
+      expectedSize: asset.size,
+      timeoutMs: CFG.requestTimeoutMs,
+      fetchInit: { cache: 'default' },
+      deferMetrics: true
+    }).then((res) => {
+      metrics.prefetch.completed.push({ id, size: asset.size, ms: Math.round(nowMs() - started) });
+      return res;
+    }).catch((err) => {
+      if (err && err.code === 'timeout') {
+        err.message = '預取逾時';
+      } else if (err && err.code === 'network') {
+        err.message = '預取連線失敗';
+      }
+      metrics.prefetch.failed.push({ id, code: (err && err.code) || 'network' });
+      prefetchedAssets.delete(asset.sha256);
+      throw err;
+    });
+    request.then(pumpStartupPrefetch, pumpStartupPrefetch);
+    prefetchedAssets.set(asset.sha256, { id, size: asset.size, started, promise: request });
+  }
+
+  function pumpStartupPrefetch() {
+    while (prefetchedAssets.size < prefetchLimit() && prefetchQueue.length) {
+      const job = prefetchQueue.shift();
+      if (prefetchQueued.get(job.sha256) !== job) {
+        continue;
+      }
+      prefetchQueued.delete(job.sha256);
+      if (assetPromises.has(job.sha256) || prefetchedAssets.has(job.sha256)) {
+        continue;
+      }
+      startStartupPrefetch(job);
+    }
+  }
+
   function armStartupPrefetch(manifest, alreadyCached) {
     if (CFG.forceNetwork || CFG.disablePrefetch === true || !manifest) {
       return;
@@ -860,6 +1610,7 @@
     for (const id of startupPrefetchIds(manifest)) {
       const asset = manifest.packs[id];
       if (assetPromises.has(asset.sha256) || prefetchedAssets.has(asset.sha256)
+          || prefetchQueued.has(asset.sha256)
           || (alreadyCached && alreadyCached.has(asset.sha256))) {
         continue;
       }
@@ -869,68 +1620,31 @@
       } catch (_) {
         continue;
       }
-      const started = nowMs();
-      metrics.prefetch.armed.push({ id, sha256: asset.sha256, size: asset.size, at: Math.round(started) });
-      const controller = new AbortController();
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, CFG.requestTimeoutMs);
-      const request = nativeFetch(url, {
-        credentials: 'same-origin',
-        cache: 'default',
-        signal: controller.signal
-      }).then(async (response) => {
-        try {
-          if (!response.ok) {
-            try { if (response.body) await response.body.cancel(); } catch (_) {}
-            throw makeHttpError(response.status, url);
-          }
-          // Pull the body immediately. Browser network threads can finish this
-          // while the main thread is inside engine.start(); JS continuations run
-          // as soon as it yields.
-          const buffer = await response.arrayBuffer();
-          if (buffer.byteLength !== asset.size) {
-            throw Object.assign(new Error('prefetch size mismatch'), { code: 'size' });
-          }
-          metrics.prefetch.completed.push({ id, size: asset.size, ms: Math.round(nowMs() - started) });
-          return {
-            buffer: buffer,
-            headers: {
-              contentEncoding: (response.headers.get('content-encoding') || 'identity').toLowerCase(),
-              contentLength: Number(response.headers.get('content-length')) || 0
-            }
-          };
-        } finally {
-          clearTimeout(timer);
-        }
-      }, (err) => {
-        clearTimeout(timer);
-        if (timedOut) {
-          throw Object.assign(new Error('預取逾時'), { code: 'timeout', cause: err });
-        }
-        throw Object.assign(new Error('預取連線失敗'), { code: 'network', cause: err });
-      }).catch((err) => {
-        metrics.prefetch.failed.push({ id, code: (err && err.code) || 'network' });
-        prefetchedAssets.delete(asset.sha256);
-        throw err;
-      });
-      // A failure is observed only when the asset is consumed; avoid an
-      // unhandled rejection while the main thread is blocked.
-      request.catch(() => {});
-      prefetchedAssets.set(asset.sha256, { id, size: asset.size, started, promise: request });
+      const job = { id, sha256: asset.sha256, asset, url };
+      prefetchQueued.set(asset.sha256, job);
+      prefetchQueue.push(job);
     }
+    pumpStartupPrefetch();
   }
 
   function warmArmedPrefetch() {
-    for (const id of startupPrefetchIds(activeManifest)) {
-      const pack = activeManifest.packs[id];
-      if (!prefetchedAssets.has(pack.sha256)) {
+    // Snapshot only what is currently in the bounded look-ahead. Newly
+    // pumped prefetches wait for an actual game request or the next consume.
+    for (const [sha256, entry] of Array.from(prefetchedAssets.entries())) {
+      const pack = activeManifest && activeManifest.packs[entry.id];
+      if (!pack || pack.sha256 !== sha256) {
         continue;
       }
-      // Keep the verified buffer resolvable for the game's requestPack().
-      ensureAsset(pack, { id }).catch(() => {});
+      // Verify and persist the prefetch, then let its buffer go quickly if
+      // the game did not use it. A later request can read it from OPFS.
+      const warmPromise = ensureAsset(pack, { id: entry.id });
+      warmPromise.then(() => {
+        setTimeout(() => {
+          if (!assetConsumers.has(pack.sha256) && assetPromises.get(pack.sha256) === warmPromise) {
+            releaseAssetMemory(pack.sha256);
+          }
+        }, CFG.prefetchRetainMs);
+      }).catch(() => {});
     }
   }
 
@@ -966,6 +1680,9 @@
   function ensureAsset(asset, meta) {
     const key = asset.sha256;
     assetSizes.set(key, asset.size);
+    if (prefetchQueued.has(key)) {
+      prefetchQueued.delete(key);
+    }
     if (assetPromises.has(key)) {
       return assetPromises.get(key);
     }
@@ -1014,6 +1731,7 @@
         const prefetched = prefetchedAssets.get(key);
         if (prefetched) {
           prefetchedAssets.delete(key);
+          pumpStartupPrefetch();
           metrics.prefetch.consumed++;
           try {
             publishAsset(key, { phase: 'download', loaded: 0, total: asset.size, attempt: 1, id: info.id || '', prefetched: true });
@@ -1130,6 +1848,7 @@
             const retryable = !err || err.retryable !== false;
             if (attempt < maxAttempts && retryable) {
               metrics.retries++;
+              diagRetry((err && err.code) || 'network');
               publishAsset(key, {
                 phase: 'retry',
                 loaded: 0,
@@ -1170,6 +1889,7 @@
       retryable
     });
     state.errors.push({ at: new Date().toISOString(), scope: 'pack', code, message: event.message, targetId: targetId || null });
+    diagError('loader', code);
     return event;
   }
 
@@ -1239,6 +1959,9 @@
     logPack('load', targetId);
     const packBySha = new Map();
     const unsubs = [];
+    const missingShas = new Set(missing.map((pack) => pack.sha256));
+    missingShas.forEach((sha) => retainAssetMemory(sha));
+    const releasedPacks = new Set();
     for (const pack of plan) {
       if (existingPackRecord(pack)) {
         tracker.update(pack.sha256, pack.size, pack.size);
@@ -1284,7 +2007,7 @@
       }));
     }
     try {
-      await Promise.all(missing.map(async (pack) => {
+      await Promise.all(missing.map((pack) => (async () => {
         let res;
         try {
           res = await ensureAsset(pack, { id: pack.id });
@@ -1322,7 +2045,13 @@
           from: res.from,
           confirmed: false
         });
-      }));
+        releaseAssetConsumer(pack.sha256);
+        releasedPacks.add(pack.id);
+      })().finally(() => {
+        if (!releasedPacks.has(pack.id)) {
+          releaseAssetConsumer(pack.sha256);
+        }
+      })));
     } catch (err) {
       unsubs.forEach((fn) => fn());
       emitAssetError(err, targetId, requestId, err && err.assetId ? err.assetId : targetId);
@@ -1330,9 +2059,6 @@
       return;
     }
     unsubs.forEach((fn) => fn());
-    for (const pack of plan) {
-      releaseAssetMemory(pack.sha256);
-    }
     emitReady(targetId, requestId, plan, tracker);
   }
 
@@ -1409,6 +2135,20 @@
     assetPromises.delete(sha);
     assetLast.delete(sha);
     assetSizes.delete(sha);
+  }
+
+  function retainAssetMemory(sha) {
+    assetConsumers.set(sha, (assetConsumers.get(sha) || 0) + 1);
+  }
+
+  function releaseAssetConsumer(sha) {
+    const remaining = (assetConsumers.get(sha) || 1) - 1;
+    if (remaining > 0) {
+      assetConsumers.set(sha, remaining);
+      return;
+    }
+    assetConsumers.delete(sha);
+    releaseAssetMemory(sha);
   }
 
   function requestPack(id, requestId) {
@@ -1525,6 +2265,7 @@
       ms: event.markMs
     });
     markedNames.add(name);
+    diagRecordMark(name);
     firstMarkMs.set(name, event.markMs);
     if (metrics.marks.length > 64) {
       metrics.marks.splice(0, metrics.marks.length - 64);
@@ -1644,15 +2385,31 @@
   }
 
   function getMetrics() {
+    let heldPrefetchBytes = 0;
+    for (const entry of prefetchedAssets.values()) {
+      heldPrefetchBytes += entry.size || 0;
+    }
+    let verifiedAssetBytes = 0;
+    for (const key of assetPromises.keys()) {
+      verifiedAssetBytes += assetSizes.get(key) || 0;
+    }
     return JSON.parse(JSON.stringify({
       metrics,
       state: getState(),
-      events: window.RTT39 && window.RTT39.eventLog ? window.RTT39.eventLog : []
+      events: window.RTT39 && window.RTT39.eventLog ? window.RTT39.eventLog : [],
+      runtimeMemory: {
+        heldPrefetchEntries: prefetchedAssets.size,
+        heldPrefetchBytes,
+        queuedPrefetchEntries: prefetchQueue.length,
+        verifiedAssetPromises: assetPromises.size,
+        verifiedAssetBytes
+      }
     }));
   }
 
   function recordPhase(name) {
     metrics.timings[name] = Math.round(nowMs());
+    diagRecordStage(name);
   }
 
   function uiSubscribeBoot(asset, label) {
@@ -1720,6 +2477,7 @@
     state.gameVersion = manifest.gameVersion;
     activeManifest = manifest;
     activeManifestName = manifest.releaseId;
+    diagBindRelease(manifest);
     activeBaseUrl = new URL('./', document.baseURI).href;
     uiVersion(manifest);
     uiSetBoot(true);
@@ -1749,6 +2507,9 @@
       unsubWasm();
       unsubCore();
       state.phase = 'boot-assets-failed';
+      if (!err.phase) {
+        err.phase = 'asset-fetch';
+      }
       err.releaseId = manifest.releaseId;
       throw err;
     }
@@ -1796,6 +2557,10 @@
       });
       state.canRequestPacks = true;
       recordPhase('coreCopied');
+      // copyToFS has synchronously copied the core into the engine VFS.
+      // Drop the JS copy now instead of retaining it throughout engine.start.
+      coreRes = null;
+      releaseAssetMemory(corePack.sha256);
       armStartupPrefetch(activeManifest, await prefetchScanPromise);
     } catch (err) {
       state.phase = 'core-mount-failed';
@@ -1813,9 +2578,8 @@
       throw err;
     }
     engineWasmBytes = null; // engine holds its own WASM memory; release JS ref
+    wasmRes = null;
     releaseAssetMemory(wasm.sha256);
-    releaseAssetMemory(corePack.sha256);
-    coreRes = null;
     state.running = true;
     state.phase = 'running';
     recordPhase('running');
@@ -1835,6 +2599,7 @@
     state.phase = 'storage-init';
     uiSetBoot(true);
     uiMessage('準備本機快取…');
+    diagRecordStage('storage-init');
     const retryButton = $('boot-retry');
     if (retryButton) {
       retryButton.onclick = () => location.reload();
@@ -1852,6 +2617,7 @@
     } else {
       state.phase = 'manifest';
       uiMessage('檢查版本清單…');
+      diagRecordStage('manifest-fetch');
       try {
         latest = await fetchManifest(resolveSiteUrl(CFG.manifestUrl));
         state.boot.latestReleaseId = latest.releaseId;
@@ -1862,6 +2628,7 @@
           source = 'offline-cache';
           state.boot.fallback = true;
           state.boot.fallbackFrom = 'manifest-unavailable';
+          diagFallback('manifest-unavailable');
           uiToast('未能連線更新；使用上次版本 ' + latest.releaseId, false);
         }
       }
@@ -1897,6 +2664,7 @@
       state.boot.fallback = true;
       state.boot.fallbackFrom = latest.releaseId;
       metrics.boot.fallbackFrom = latest.releaseId;
+      diagFallback(latest.releaseId);
       metrics.storageWarnings.push('boot-fallback: ' + latest.releaseId + ' -> ' + previous.releaseId + ': ' + (err.message || String(err)));
       uiMessage('新版本載入失敗，改用上次完整版本 ' + previous.releaseId);
       try {
@@ -1942,7 +2710,7 @@
   });
 
   const api = {
-    version: 'web39-loader-public39-2',
+    version: 'web40-loader-public40-r3-public-1',
     registerHandler,
     requestPack,
     retryPack,
@@ -1952,6 +2720,9 @@
     rollback,
     getState,
     getMetrics,
+    getDiagnostics: diagSummary,
+    openDiagnostics: diagOpen,
+    clearDiagnostics: diagClear,
     eventLog,
     _test: {
       config: CFG,
@@ -1960,13 +2731,23 @@
     }
   };
   window.RTT39 = api;
+  window.RTT40Diagnostics = Object.freeze({
+    version: 'web40-local-diagnostics-r3-1',
+    getSummary: diagSummary,
+    open: diagOpen,
+    close: diagClose,
+    clear: diagClear
+  });
   window.addEventListener('error', (event) => {
     state.errors.push({ at: new Date().toISOString(), message: 'window error: ' + (event.message || 'unknown') });
+    diagError('script', event && event.filename ? 'window' : 'script');
   });
   window.addEventListener('unhandledrejection', (event) => {
     state.errors.push({ at: new Date().toISOString(), message: 'unhandled rejection: ' + (event.reason && event.reason.message ? event.reason.message : String(event.reason)) });
+    diagError('rejection', 'promise');
   });
 
+  initDiagnostics();
   boot().catch((err) => {
     state.phase = 'boot-failed';
     metrics.boot.error = { phase: 'boot', message: err && err.message ? err.message : String(err) };
