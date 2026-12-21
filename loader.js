@@ -20,9 +20,12 @@
     diagKey: 'rtt40.reload-diagnostics.v1',
     diagMaxSessions: 8,
     diagMaxEvents: 48,
+    diagMaxMotionEvents: 48,
+    diagMaxPackEvents: 64,
     diagActivityGapMs: 30000,
     prefetchConcurrency: 6,
     prefetchRetainMs: 1500,
+    materializeConcurrency: 2,
     startupPrefetch: [],
     showToast: true
   }, TEST_CONFIG);
@@ -44,7 +47,7 @@
   }
 
   const metrics = {
-    loader: 'web40-loader-public40-r3-public-1',
+    loader: 'web40-loader-public40-arrival-1',
     startedAt: new Date().toISOString(),
     networkRequests: 0,
     networkBytes: 0,
@@ -106,12 +109,193 @@
     activityTimer: 0,
     lastEventMs: 0,
     uiBound: false,
-    returnFocus: null
+    returnFocus: null,
+    motionPersistScheduled: false
   };
 
   function diagSafeToken(value, fallback) {
     const token = String(value || '').replace(/[^A-Za-z0-9_.-]/g, '-').replace(/-+/g, '-').slice(0, 48);
     return token || fallback;
+  }
+
+  const DIAG_MOTION_STAGES = new Set([
+    'first_order', 'payment', 'threat_begin', 'threat_end', 'threat_viral',
+    'departure', 'clear_start', 'clear_done', 'street', 'admitted',
+    'prefetch', 'need', 'hold', 'resume',
+    'mount_begin', 'mount_end', 'mount_fail',
+    'decode_begin', 'decode_end', 'decode_fail',
+    'upload_begin', 'upload_end'
+  ]);
+  const DIAG_MOTION_PACK = /^(?:guest\.(?:lane|table)\.\d{2}|cast\.(?:crossing|dining|service|umbrella\.\d+|welcome)|staff\.(?:cook|other|rest\.(?:cook|server)|server)|queue\.\d{2}|rain\.\d{2}|crew\.\d{2})$/;
+  const DIAG_STORE_NAMES = new Set(['opfs', 'cache', 'network']);
+  const DIAG_ERROR_CLASSES = new Set([
+    'Error', 'TypeError', 'RangeError', 'ReferenceError', 'SyntaxError', 'EvalError',
+    'URIError', 'AbortError', 'QuotaExceededError', 'NotFoundError', 'SecurityError',
+    'NotAllowedError', 'InvalidStateError', 'NetworkError', 'TimeoutError', 'Unknown'
+  ]);
+
+  function diagEmptyMotion() {
+    return { total: 0, counts: {}, active: [], recent: [], last: null };
+  }
+
+  function diagEmptyPackLifecycle() {
+    return { total: 0, counts: {}, active: [], recent: [], last: null };
+  }
+
+  function diagSchedulePersist(refresh) {
+    if (diag.motionPersistScheduled) {
+      return;
+    }
+    diag.motionPersistScheduled = true;
+    Promise.resolve().then(() => {
+      diag.motionPersistScheduled = false;
+      diagPersist();
+      if (refresh) {
+        diagRefreshIfOpen();
+      }
+    });
+  }
+
+  function diagErrorClass(value) {
+    try {
+      const name = value && typeof value.name === 'string' ? value.name : 'Unknown';
+      return DIAG_ERROR_CLASSES.has(name) ? name : 'Unknown';
+    } catch (_) {
+      return 'Unknown';
+    }
+  }
+
+  function diagMotion(stage, pack, minute) {
+    const session = diag.session;
+    if (!session) {
+      return;
+    }
+    const safeStage = String(stage || '');
+    if (!DIAG_MOTION_STAGES.has(safeStage)) {
+      return;
+    }
+    let safePack = '';
+    if (pack !== undefined && pack !== null && String(pack) !== '') {
+      const candidate = String(pack);
+      if (!DIAG_MOTION_PACK.test(candidate) || !activeManifest || !activeManifest.packs[candidate]) {
+        return;
+      }
+      safePack = candidate;
+    }
+    const safeMinute = Number.isInteger(minute) && minute >= 0 && minute <= 1440 ? minute : null;
+    const motion = session.motion || (session.motion = diagEmptyMotion());
+    const event = {
+      stage: safeStage,
+      elapsedMs: Math.max(0, Math.round(nowMs() - diag.startedMs))
+    };
+    if (safePack) {
+      event.pack = safePack;
+    }
+    if (safeMinute !== null) {
+      event.minute = safeMinute;
+    }
+    motion.total++;
+    motion.counts[safeStage] = (motion.counts[safeStage] || 0) + 1;
+    motion.recent.push(event);
+    if (motion.recent.length > CFG.diagMaxMotionEvents) {
+      motion.recent.splice(0, motion.recent.length - CFG.diagMaxMotionEvents);
+    }
+    motion.last = event;
+
+    const removeOne = (stage, allowUnpackedFallback) => {
+      for (let pass = 0; pass < (allowUnpackedFallback && safePack ? 2 : 1); pass++) {
+        for (let i = motion.active.length - 1; i >= 0; i--) {
+          const item = motion.active[i];
+          if (item.stage !== stage) {
+            continue;
+          }
+          if (!safePack || item.pack === safePack || (pass === 1 && !item.pack)) {
+            motion.active.splice(i, 1);
+            return true;
+          }
+        }
+      }
+      return false;
+    };
+    if (safeStage === 'hold' || safeStage === 'need' || safeStage === 'mount_begin'
+        || safeStage === 'decode_begin' || safeStage === 'upload_begin') {
+      motion.active.push({ stage: safeStage, ...(safePack ? { pack: safePack } : {}) });
+      if (motion.active.length > 12) {
+        motion.active.splice(0, motion.active.length - 12);
+      }
+    } else if (safeStage === 'resume') {
+      removeOne('hold', true);
+    } else if (safeStage === 'mount_end' || safeStage === 'mount_fail') {
+      removeOne('mount_begin', true);
+      removeOne('need', true);
+    } else if (safeStage === 'decode_end' || safeStage === 'decode_fail') {
+      removeOne('decode_begin', true);
+    } else if (safeStage === 'upload_end') {
+      removeOne('upload_begin', true);
+    }
+
+    diagSchedulePersist(true);
+  }
+
+  function diagPackEvent(stage, pack, extra) {
+    const session = diag.session;
+    if (!session || !activeManifest || !activeManifest.packs[pack]) {
+      return;
+    }
+    const safeStage = diagSafeToken(stage, 'event');
+    const info = extra || {};
+    const lifecycle = session.packLifecycle || (session.packLifecycle = diagEmptyPackLifecycle());
+    const event = {
+      stage: safeStage,
+      pack,
+      elapsedMs: Math.max(0, Math.round(nowMs() - diag.startedMs))
+    };
+    if (info.from && DIAG_STORE_NAMES.has(info.from)) {
+      event.from = info.from;
+    }
+    if (Number.isInteger(info.attempt) && info.attempt >= 1 && info.attempt <= 16) {
+      event.attempt = info.attempt;
+    }
+    if (Number.isFinite(info.bytes) && info.bytes >= 0) {
+      event.bytes = Math.round(info.bytes);
+    }
+    if (Number.isFinite(info.ms) && info.ms >= 0) {
+      event.ms = Math.round(info.ms);
+    }
+    if (info.code) {
+      event.code = diagSafeToken(info.code, 'error');
+    }
+    if (info.store && DIAG_STORE_NAMES.has(info.store)) {
+      event.store = info.store;
+    }
+    lifecycle.total++;
+    lifecycle.counts[safeStage] = (lifecycle.counts[safeStage] || 0) + 1;
+    lifecycle.recent.push(event);
+    if (lifecycle.recent.length > CFG.diagMaxPackEvents) {
+      lifecycle.recent.splice(0, lifecycle.recent.length - CFG.diagMaxPackEvents);
+    }
+    lifecycle.last = event;
+    diagSchedulePersist(true);
+  }
+
+  function diagPackActive(pack, stage) {
+    const session = diag.session;
+    if (!session || !activeManifest || !activeManifest.packs[pack]) {
+      return;
+    }
+    const lifecycle = session.packLifecycle || (session.packLifecycle = diagEmptyPackLifecycle());
+    lifecycle.active = lifecycle.active.filter((item) => item.pack !== pack);
+    if (stage) {
+      lifecycle.active.push({ pack, stage: diagSafeToken(stage, 'active') });
+      if (lifecycle.active.length > 12) {
+        lifecycle.active.splice(0, lifecycle.active.length - 12);
+      }
+    }
+    diagSchedulePersist(false);
+  }
+
+  function diagPackDone(pack) {
+    diagPackActive(pack, '');
   }
 
   function diagReadStore() {
@@ -248,7 +432,7 @@
     diagPersist();
   }
 
-  function diagError(kind, phase) {
+  function diagError(kind, phase, errorClass) {
     const session = diag.session;
     if (!session) {
       return;
@@ -261,7 +445,19 @@
     } else if (safeKind === 'loader') {
       session.loaderErrors++;
     }
-    diagAddEvent('error', safeKind, phase);
+    const event = { at: new Date().toISOString(), type: 'error', code: safeKind };
+    if (phase) {
+      event.phase = diagSafeToken(phase, 'unknown');
+    }
+    if (errorClass) {
+      const category = DIAG_ERROR_CLASSES.has(errorClass) ? errorClass : 'Unknown';
+      event.errorClass = category;
+      session.errorClasses[category] = (session.errorClasses[category] || 0) + 1;
+    }
+    session.events.push(event);
+    if (session.events.length > CFG.diagMaxEvents) {
+      session.events.splice(0, session.events.length - CFG.diagMaxEvents);
+    }
     diagPersist();
   }
 
@@ -370,6 +566,9 @@
       scriptErrors: 0,
       unhandledRejections: 0,
       loaderErrors: 0,
+      errorClasses: {},
+      motion: diagEmptyMotion(),
+      packLifecycle: diagEmptyPackLifecycle(),
       lastActivity: null,
       events: [],
       endedAt: null,
@@ -393,6 +592,65 @@
 
   function diagDescribe(session, current) {
     const stages = Array.isArray(session.stages) ? session.stages.slice(-CFG.diagMaxEvents) : [];
+    const motion = session.motion && typeof session.motion === 'object' ? session.motion : diagEmptyMotion();
+    const lifecycle = session.packLifecycle && typeof session.packLifecycle === 'object'
+      ? session.packLifecycle : diagEmptyPackLifecycle();
+    const motionCounts = {};
+    for (const [key, value] of Object.entries(motion.counts || {})) {
+      if (DIAG_MOTION_STAGES.has(key) && Number.isFinite(value)) {
+        motionCounts[key] = Math.max(0, Math.min(1000000, Math.round(value)));
+      }
+    }
+    const motionEvents = Array.isArray(motion.recent) ? motion.recent : [];
+    const packEvents = Array.isArray(lifecycle.recent) ? lifecycle.recent : [];
+    const copyMotionEvent = (item) => {
+      if (!item || typeof item !== 'object' || !DIAG_MOTION_STAGES.has(item.stage)) {
+        return null;
+      }
+      const out = { stage: item.stage, elapsedMs: Math.max(0, Math.round(Number(item.elapsedMs) || 0)) };
+      if (typeof item.pack === 'string' && DIAG_MOTION_PACK.test(item.pack)) {
+        out.pack = item.pack;
+      }
+      if (Number.isInteger(item.minute) && item.minute >= 0 && item.minute <= 1440) {
+        out.minute = item.minute;
+      }
+      return out;
+    };
+    const copyPackEvent = (item) => {
+      if (!item || typeof item !== 'object') {
+        return null;
+      }
+      const out = {
+        stage: diagSafeToken(item.stage, 'event'),
+        pack: diagSafeToken(item.pack, 'unknown'),
+        elapsedMs: Math.max(0, Math.round(Number(item.elapsedMs) || 0))
+      };
+      if (item.from && DIAG_STORE_NAMES.has(item.from)) {
+        out.from = item.from;
+      }
+      if (Number.isInteger(item.attempt)) {
+        out.attempt = item.attempt;
+      }
+      if (Number.isFinite(item.bytes)) {
+        out.bytes = Math.max(0, Math.round(item.bytes));
+      }
+      if (Number.isFinite(item.ms)) {
+        out.ms = Math.max(0, Math.round(item.ms));
+      }
+      if (item.code) {
+        out.code = diagSafeToken(item.code, 'error');
+      }
+      if (item.store && DIAG_STORE_NAMES.has(item.store)) {
+        out.store = item.store;
+      }
+      return out;
+    };
+    const errorClasses = {};
+    for (const [key, value] of Object.entries(session.errorClasses || {})) {
+      if (DIAG_ERROR_CLASSES.has(key) && Number.isFinite(value)) {
+        errorClasses[key] = Math.max(0, Math.min(1000000, Math.round(value)));
+      }
+    }
     return {
       current: current,
       state: session.endedAt ? 'ended' : (current ? 'current' : 'no-end-record'),
@@ -420,9 +678,82 @@
       scriptErrors: Number(session.scriptErrors) || 0,
       unhandledRejections: Number(session.unhandledRejections) || 0,
       loaderErrors: Number(session.loaderErrors) || 0,
+      errorClasses,
+      motion: {
+        total: Math.max(0, Math.round(Number(motion.total) || 0)),
+        counts: motionCounts,
+        active: (Array.isArray(motion.active) ? motion.active : []).map(copyMotionEvent)
+          .filter(Boolean).slice(-12),
+        recent: motionEvents.map(copyMotionEvent).filter(Boolean).slice(-CFG.diagMaxMotionEvents),
+        last: copyMotionEvent(motion.last)
+      },
+      packLifecycle: {
+        total: Math.max(0, Math.round(Number(lifecycle.total) || 0)),
+        counts: lifecycle.counts && typeof lifecycle.counts === 'object' ? lifecycle.counts : {},
+        active: (Array.isArray(lifecycle.active) ? lifecycle.active : []).map((item) => ({
+          pack: diagSafeToken(item && item.pack, 'unknown'),
+          stage: diagSafeToken(item && item.stage, 'active')
+        })).slice(-12),
+        recent: packEvents.map(copyPackEvent).filter(Boolean).slice(-CFG.diagMaxPackEvents),
+        last: copyPackEvent(lifecycle.last)
+      },
       lastActivity: session.lastActivity || null,
       events: Array.isArray(session.events) ? session.events.slice(-CFG.diagMaxEvents) : []
     };
+  }
+
+  function diagPreviousText(previous, current) {
+    if (!previous) {
+      return '沒有上一次載入紀錄。';
+    }
+    const parts = [];
+    const endReason = diagSafeToken(previous.endReason || 'pagehide', 'pagehide');
+    if (!previous.endedAt) {
+      parts.push('上一次沒有正常結束紀錄，原因未明');
+    } else if (endReason === 'retry-button') {
+      parts.push('上一次由頁面的「重新載入」按鈕主動重載');
+    } else if (endReason === 'rollback-reload') {
+      parts.push('上一次由版本回退動作主動重載');
+    } else {
+      parts.push('上一次有頁面離開紀錄（' + endReason + '）');
+    }
+    const nav = current && current.navigation
+      ? diagSafeToken(current.navigation.type, 'unknown') : 'unknown';
+    if (nav === 'reload') {
+      parts.push('本次是同一分頁重新載入');
+    } else if (nav !== 'unknown') {
+      parts.push('本次導覽類型為 ' + nav);
+    }
+    const motion = previous.motion && typeof previous.motion === 'object' ? previous.motion : null;
+    if (motion) {
+      if (motion.last && motion.last.stage) {
+        parts.push('上次最後動作階段 ' + diagSafeToken(motion.last.stage, 'unknown')
+          + (motion.last.pack ? '／' + diagSafeToken(motion.last.pack, 'unknown') : '')
+          + (Number.isInteger(motion.last.minute) ? '（營業 ' + motion.last.minute + ' 分）' : ''));
+      }
+      if (Array.isArray(motion.active) && motion.active.length) {
+        parts.push('未完成 ' + motion.active.map((item) => diagSafeToken(item.stage, 'unknown')
+          + (item.pack ? '／' + diagSafeToken(item.pack, 'unknown') : '')).join('、'));
+      }
+    }
+    const lifecycle = previous.packLifecycle;
+    if (lifecycle && Array.isArray(lifecycle.active) && lifecycle.active.length) {
+      parts.push('未完成資源 ' + lifecycle.active.map((item) => diagSafeToken(item.stage, 'unknown')
+        + '／' + diagSafeToken(item.pack, 'unknown')).join('、'));
+    } else if (lifecycle && lifecycle.last && lifecycle.last.pack) {
+      parts.push('上次最後資源階段 ' + diagSafeToken(lifecycle.last.stage, 'unknown')
+        + '／' + diagSafeToken(lifecycle.last.pack, 'unknown'));
+    }
+    if (previous.webglContextLost || previous.webglContextRestored) {
+      parts.push('WebGL 失去 ' + (Number(previous.webglContextLost) || 0)
+        + '／復原 ' + (Number(previous.webglContextRestored) || 0));
+    }
+    const classes = previous.errorClasses && typeof previous.errorClasses === 'object'
+      ? Object.keys(previous.errorClasses).filter((key) => DIAG_ERROR_CLASSES.has(key)) : [];
+    if (classes.length) {
+      parts.push('例外類別 ' + classes.join('、'));
+    }
+    return parts.join('；') + '。';
   }
 
   function diagSummary() {
@@ -430,12 +761,7 @@
     const previous = diag.store && current
       ? diag.store.sessions.find((item) => item && item.id !== current.id) || null
       : null;
-    let previousText = '沒有上一次載入紀錄。';
-    if (previous) {
-      previousText = previous.endedAt
-        ? '上一次有頁面離開紀錄（' + diagSafeToken(previous.endReason || 'pagehide', 'pagehide') + '）。'
-        : '上一次沒有正常結束紀錄，原因未明。';
-    }
+    const previousText = diagPreviousText(previous, current);
     return {
       schema: 1,
       generatedAt: new Date().toISOString(),
@@ -525,6 +851,22 @@
     lines.push('異常：' + (issues.length ? issues.join('；') : '未記錄重試、回退、WebGL 或指令碼異常'));
     if (current.lastActivity && current.lastActivity.at) {
       lines.push('最後活動：' + diagClock(current.lastActivity.at) + ' · ' + current.lastActivity.kind);
+    }
+    if (current.motion && current.motion.last) {
+      const last = current.motion.last;
+      lines.push('最近動作階段：' + last.stage + (last.pack ? ' · ' + last.pack : '')
+        + (Number.isInteger(last.minute) ? ' · 營業 ' + last.minute + ' 分' : ''));
+      if (current.motion.active && current.motion.active.length) {
+        lines.push('未完成動作階段：' + current.motion.active.map((item) => item.stage
+          + (item.pack ? '／' + item.pack : '')).join('、'));
+      }
+    }
+    if (current.packLifecycle && current.packLifecycle.active && current.packLifecycle.active.length) {
+      lines.push('未完成資源階段：' + current.packLifecycle.active.map((item) => item.stage + '／' + item.pack).join('、'));
+    }
+    const classNames = current.errorClasses ? Object.keys(current.errorClasses) : [];
+    if (classNames.length) {
+      lines.push('例外類別：' + classNames.map((name) => name + ' × ' + current.errorClasses[name]).join('、'));
     }
     lines.push(summary.previousText);
     return lines.join('\n');
@@ -624,6 +966,9 @@
     diag.session.scriptErrors = 0;
     diag.session.unhandledRejections = 0;
     diag.session.loaderErrors = 0;
+    diag.session.errorClasses = {};
+    diag.session.motion = diagEmptyMotion();
+    diag.session.packLifecycle = diagEmptyPackLifecycle();
     diag.session.lastActivity = null;
     diag.store.sessions = [diag.session];
     diagPersist();
@@ -1047,6 +1392,7 @@
   }
 
   const networkSem = new Semaphore(CFG.concurrency);
+  const materializeSem = new Semaphore(Math.max(1, Math.min(4, Number(CFG.materializeConcurrency) || 2)));
 
   const stores = {
     opfs: {
@@ -1510,6 +1856,8 @@
   let prefetchScanPromise = null;
   let markedNames = new Set();
   const firstMarkMs = new Map();
+  let prefetchStopped = false;
+  let prefetchSettleChain = Promise.resolve();
 
   function startupPrefetchIds(manifest) {
     const requested = [];
@@ -1590,6 +1938,9 @@
   }
 
   function pumpStartupPrefetch() {
+    if (prefetchStopped) {
+      return;
+    }
     while (prefetchedAssets.size < prefetchLimit() && prefetchQueue.length) {
       const job = prefetchQueue.shift();
       if (prefetchQueued.get(job.sha256) !== job) {
@@ -1627,25 +1978,55 @@
     pumpStartupPrefetch();
   }
 
+  async function settlePrefetchedEntry(pack, entry) {
+    const sha256 = pack.sha256;
+    const current = prefetchedAssets.get(sha256);
+    if (!current || current.promise !== entry.promise) {
+      return;
+    }
+    const warmPromise = ensureAsset(pack, { id: entry.id });
+    try {
+      await warmPromise;
+    } catch (_) {
+      return;
+    }
+    if (!assetConsumers.has(sha256)) {
+      releaseAssetMemory(sha256);
+    }
+  }
+
   function warmArmedPrefetch() {
-    // Snapshot only what is currently in the bounded look-ahead. Newly
-    // pumped prefetches wait for an actual game request or the next consume.
-    for (const [sha256, entry] of Array.from(prefetchedAssets.entries())) {
+    // Once the game is running, keep at most the already-armed look-ahead.
+    // Verify/persist it serially, then drain remaining startup hints one at a
+    // time so completed speculative buffers and writes cannot pile up.
+    prefetchStopped = true;
+    const initial = Array.from(prefetchedAssets.entries());
+    for (const [sha256, entry] of initial) {
       const pack = activeManifest && activeManifest.packs[entry.id];
       if (!pack || pack.sha256 !== sha256) {
         continue;
       }
-      // Verify and persist the prefetch, then let its buffer go quickly if
-      // the game did not use it. A later request can read it from OPFS.
-      const warmPromise = ensureAsset(pack, { id: entry.id });
-      warmPromise.then(() => {
-        setTimeout(() => {
-          if (!assetConsumers.has(pack.sha256) && assetPromises.get(pack.sha256) === warmPromise) {
-            releaseAssetMemory(pack.sha256);
-          }
-        }, CFG.prefetchRetainMs);
-      }).catch(() => {});
+      prefetchSettleChain = prefetchSettleChain
+        .then(() => settlePrefetchedEntry(pack, entry))
+        .catch(() => {});
     }
+    prefetchSettleChain = prefetchSettleChain.then(async () => {
+      while (prefetchQueue.length && activeManifest) {
+        const job = prefetchQueue.shift();
+        if (prefetchQueued.get(job.sha256) !== job) {
+          continue;
+        }
+        prefetchQueued.delete(job.sha256);
+        if (assetPromises.has(job.sha256) || prefetchedAssets.has(job.sha256)) {
+          continue;
+        }
+        startStartupPrefetch(job);
+        const entry = prefetchedAssets.get(job.sha256);
+        if (entry) {
+          await settlePrefetchedEntry(job.asset, entry);
+        }
+      }
+    }).catch(() => {});
   }
 
   function subscribeAsset(sha, fn) {
@@ -1687,6 +2068,7 @@
       return assetPromises.get(key);
     }
     const info = meta || {};
+    const assetStarted = nowMs();
     const promise = (async () => {
       const url = resolveSiteUrl(asset.url);
       publishAsset(key, {
@@ -1697,6 +2079,14 @@
       });
       const cached = await readCached(asset);
       if (cached) {
+        if (prefetchedAssets.delete(key)) {
+          pumpStartupPrefetch();
+        }
+        diagPackEvent('cache-hit', info.id, {
+          from: cached.from,
+          bytes: asset.size,
+          ms: nowMs() - assetStarted
+        });
         metrics.cacheHits++;
         metrics.cacheHitBytes += asset.size;
         publishAsset(key, {
@@ -1734,16 +2124,27 @@
           pumpStartupPrefetch();
           metrics.prefetch.consumed++;
           try {
+            diagPackEvent('download-prefetched', info.id, { attempt: 1, bytes: asset.size });
             publishAsset(key, { phase: 'download', loaded: 0, total: asset.size, attempt: 1, id: info.id || '', prefetched: true });
             const res = await prefetched.promise;
             publishAsset(key, { phase: 'verify', loaded: asset.size, total: asset.size, attempt: 1, id: info.id || '', prefetched: true });
             if (res.buffer.byteLength !== asset.size) {
               throw Object.assign(new Error('預取檔案大小不符'), { code: 'size', retryable: true });
             }
+            diagPackEvent('verify-begin', info.id, { attempt: 1, bytes: asset.size });
             if (await sha256Hex(res.buffer) !== asset.sha256) {
               throw Object.assign(new Error('預取 SHA-256 校驗失敗'), { code: 'checksum', retryable: true });
             }
-            await writeCache(asset, res.buffer);
+            diagPackEvent('verified', info.id, { attempt: 1, bytes: asset.size });
+            diagPackEvent('persist-begin', info.id, { attempt: 1, bytes: asset.size });
+            const persistStarted = nowMs();
+            const store = await writeCache(asset, res.buffer);
+            diagPackEvent('persist-end', info.id, {
+              attempt: 1,
+              bytes: asset.size,
+              ms: nowMs() - persistStarted,
+              store
+            });
             const result = { buffer: res.buffer, from: 'network', sha256: asset.sha256, size: asset.size, url };
             publishAsset(key, { phase: 'ready', loaded: asset.size, total: asset.size, from: 'network', attempt: 1, id: info.id || '', prefetched: true });
             metrics.networkRequests++;
@@ -1769,6 +2170,7 @@
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           const started = nowMs();
           try {
+            diagPackEvent('download-begin', info.id, { attempt, bytes: asset.size });
             publishAsset(key, {
               phase: 'download',
               loaded: 0,
@@ -1788,6 +2190,11 @@
                 id: info.id || ''
               })
             });
+            diagPackEvent('download-end', info.id, {
+              attempt,
+              bytes: res.buffer.byteLength,
+              ms: nowMs() - started
+            });
             publishAsset(key, {
               phase: 'verify',
               loaded: asset.size,
@@ -1801,6 +2208,7 @@
                 retryable: true
               });
             }
+            diagPackEvent('verify-begin', info.id, { attempt, bytes: asset.size });
             const hash = await sha256Hex(res.buffer);
             if (hash !== asset.sha256) {
               throw Object.assign(new Error('SHA-256 校驗失敗'), {
@@ -1808,7 +2216,16 @@
                 retryable: true
               });
             }
-            await writeCache(asset, res.buffer);
+            diagPackEvent('verified', info.id, { attempt, bytes: asset.size });
+            diagPackEvent('persist-begin', info.id, { attempt, bytes: asset.size });
+            const persistStarted = nowMs();
+            const store = await writeCache(asset, res.buffer);
+            diagPackEvent('persist-end', info.id, {
+              attempt,
+              bytes: asset.size,
+              ms: nowMs() - persistStarted,
+              store
+            });
             // "from" describes where this request's bytes came from, not
             // where they were subsequently persisted for the next load.
             const from = 'network';
@@ -1849,6 +2266,10 @@
             if (attempt < maxAttempts && retryable) {
               metrics.retries++;
               diagRetry((err && err.code) || 'network');
+              diagPackEvent('retry', info.id, {
+                attempt: attempt + 1,
+                code: (err && err.code) || 'network'
+              });
               publishAsset(key, {
                 phase: 'retry',
                 loaded: 0,
@@ -1865,6 +2286,10 @@
             break;
           }
         }
+        diagPackEvent('asset-fail', info.id, {
+          attempt: lastErr && lastErr.attempt ? lastErr.attempt : undefined,
+          code: (lastErr && lastErr.code) || 'network'
+        });
         throw lastErr || Object.assign(new Error('下載失敗'), { code: 'network', retryable: true });
       });
     })().catch((err) => {
@@ -1962,6 +2387,10 @@
     const missingShas = new Set(missing.map((pack) => pack.sha256));
     missingShas.forEach((sha) => retainAssetMemory(sha));
     const releasedPacks = new Set();
+    for (const pack of missing) {
+      diagPackEvent('request', pack.id, { bytes: pack.size });
+      diagPackActive(pack.id, 'request');
+    }
     for (const pack of plan) {
       if (existingPackRecord(pack)) {
         tracker.update(pack.sha256, pack.size, pack.size);
@@ -2008,46 +2437,65 @@
     }
     try {
       await Promise.all(missing.map((pack) => (async () => {
-        let res;
-        try {
-          res = await ensureAsset(pack, { id: pack.id });
-        } catch (err) {
-          err.assetId = pack.id;
-          throw err;
-        }
-        const fsPath = packFsPath(pack);
-        emitEvent({
-          type: 'progress',
-          id: pack.id,
-          targetId,
-          requestId,
-          phase: 'fs',
-          loaded: pack.size,
-          total: pack.size,
-          from: res.from,
-          overall: tracker.overall()
-        });
-        try {
-          engine.copyToFS(fsPath, res.buffer);
-        } catch (err) {
-          const fe = Object.assign(new Error('寫入遊戲檔案系統失敗: ' + err), {
-            code: 'fs',
-            retryable: true,
-            assetId: pack.id
+        await materializeSem.run(async () => {
+          let res;
+          diagPackActive(pack.id, 'download');
+          try {
+            res = await ensureAsset(pack, { id: pack.id });
+          } catch (err) {
+            err.assetId = pack.id;
+            throw err;
+          }
+          diagPackEvent('handoff', pack.id, { bytes: pack.size, from: res.from });
+          diagPackActive(pack.id, 'handoff');
+          const fsPath = packFsPath(pack);
+          emitEvent({
+            type: 'progress',
+            id: pack.id,
+            targetId,
+            requestId,
+            phase: 'fs',
+            loaded: pack.size,
+            total: pack.size,
+            from: res.from,
+            overall: tracker.overall()
           });
-          throw fe;
-        }
-        state.packs.set(pack.id, {
-          id: pack.id,
-          sha256: pack.sha256,
-          size: pack.size,
-          path: fsPath,
-          from: res.from,
-          confirmed: false
+          diagPackActive(pack.id, 'copy');
+          const copyStarted = nowMs();
+          diagPackEvent('copy-begin', pack.id, { bytes: pack.size, from: res.from });
+          try {
+            engine.copyToFS(fsPath, res.buffer);
+          } catch (err) {
+            diagPackEvent('copy-fail', pack.id, { code: 'fs' });
+            const fe = Object.assign(new Error('寫入遊戲檔案系統失敗: ' + err), {
+              code: 'fs',
+              retryable: true,
+              assetId: pack.id
+            });
+            throw fe;
+          }
+          diagPackEvent('copy-end', pack.id, {
+            bytes: pack.size,
+            from: res.from,
+            ms: nowMs() - copyStarted
+          });
+          state.packs.set(pack.id, {
+            id: pack.id,
+            sha256: pack.sha256,
+            size: pack.size,
+            path: fsPath,
+            from: res.from,
+            confirmed: false
+          });
+          diagPackActive(pack.id, 'await-confirm');
+          releaseAssetConsumer(pack.sha256);
+          releasedPacks.add(pack.id);
         });
-        releaseAssetConsumer(pack.sha256);
-        releasedPacks.add(pack.id);
-      })().finally(() => {
+      })().catch((err) => {
+        diagPackEvent('fail', pack.id, { code: (err && err.code) || 'error' });
+        diagPackActive(pack.id, '');
+        throw err;
+      }).finally(() => {
         if (!releasedPacks.has(pack.id)) {
           releaseAssetConsumer(pack.sha256);
         }
@@ -2195,6 +2643,8 @@
     const rec = state.packs.get(id);
     if (ok) {
       rec.confirmed = true;
+      diagPackEvent('confirm', id, { bytes: rec.size, from: rec.from });
+      diagPackActive(id, '');
       emitEvent({
         type: 'confirmed',
         id,
@@ -2206,6 +2656,8 @@
       return { ok: true, id, confirmed: true };
     }
     state.packs.delete(id);
+    diagPackEvent('confirm-reject', id, { code: 'rejected' });
+    diagPackActive(id, '');
     emitEvent({
       type: 'rejected',
       id,
@@ -2362,6 +2814,7 @@
       return { ok: false, code: 'storage', message: (err && err.message) || String(err) };
     }
     metrics.timings.rollbackRequestedAt = nowMs();
+    diagEnd('rollback-reload');
     setTimeout(() => location.reload(), 30);
     return { ok: true, releaseId: target.releaseId };
   }
@@ -2402,7 +2855,10 @@
         heldPrefetchBytes,
         queuedPrefetchEntries: prefetchQueue.length,
         verifiedAssetPromises: assetPromises.size,
-        verifiedAssetBytes
+        verifiedAssetBytes,
+        materializeActive: materializeSem.active,
+        maxMaterializeObserved: materializeSem.maxObserved,
+        prefetchStopped
       }
     }));
   }
@@ -2602,7 +3058,10 @@
     diagRecordStage('storage-init');
     const retryButton = $('boot-retry');
     if (retryButton) {
-      retryButton.onclick = () => location.reload();
+      retryButton.onclick = () => {
+        diagEnd('retry-button');
+        location.reload();
+      };
     }
     await initStorage();
     const meta = readMeta();
@@ -2710,11 +3169,12 @@
   });
 
   const api = {
-    version: 'web40-loader-public40-r3-public-1',
+    version: 'web40-loader-public40-arrival-1',
     registerHandler,
     requestPack,
     retryPack,
     confirmPack,
+    motion: diagMotion,
     mark,
     checkForUpdate,
     rollback,
@@ -2732,7 +3192,7 @@
   };
   window.RTT39 = api;
   window.RTT40Diagnostics = Object.freeze({
-    version: 'web40-local-diagnostics-r3-1',
+    version: 'web40-local-diagnostics-p0-1',
     getSummary: diagSummary,
     open: diagOpen,
     close: diagClose,
@@ -2740,11 +3200,11 @@
   });
   window.addEventListener('error', (event) => {
     state.errors.push({ at: new Date().toISOString(), message: 'window error: ' + (event.message || 'unknown') });
-    diagError('script', event && event.filename ? 'window' : 'script');
+    diagError('script', event && event.filename ? 'window' : 'script', diagErrorClass(event && event.error));
   });
   window.addEventListener('unhandledrejection', (event) => {
     state.errors.push({ at: new Date().toISOString(), message: 'unhandled rejection: ' + (event.reason && event.reason.message ? event.reason.message : String(event.reason)) });
-    diagError('rejection', 'promise');
+    diagError('rejection', 'promise', diagErrorClass(event && event.reason));
   });
 
   initDiagnostics();
