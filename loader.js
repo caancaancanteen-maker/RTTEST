@@ -49,7 +49,7 @@
   }
 
   const metrics = {
-    loader: 'web41-loader-public41-support-1',
+    loader: 'web42-loader-public42-sync-1',
     startedAt: new Date().toISOString(),
     networkRequests: 0,
     networkBytes: 0,
@@ -96,6 +96,82 @@
 
   let activeManifest = null;
   let activeBaseUrl = new URL('./', document.baseURI).href;
+  const exit42={status:'',stopped:false,reenter:false,code:null,aborted:0,controllers:new Set()};
+  const stopped42=()=>!!exit42.status || exit42.stopped;
+  const exitError42=()=>Object.assign(new Error('Engine closed'),{retryable:false,closed42:true});
+  function endWork42(){
+    state.canRequestPacks=false;state.running=false;
+    state.handler=null;state.pendingGameEvents.length=0;
+    downloads.stop();
+    prefetchStopped=true;prefetchQueue.length=0;prefetchQueued.clear();
+    prefetchedAssets.clear();
+    exit42.aborted=exit42.controllers.size;
+    for (const c of exit42.controllers)c.abort();
+    clearTimeout(toastTimer);
+    window.RTT39Mobile?.bind(null);
+    const canvas=$('canvas');
+    canvas.inert=true;canvas.blur();
+  }
+  function engineExit42(code){
+    exit42.code=Number.isInteger(code)?code:-1;
+    exit42.stopped=true;
+    if (!exit42.status){
+      endWork42();
+      state.phase='engine-stopped';
+      add40('引擎未經確認停止 '+exit42.code,'E42');
+      uiError(new Error('遊戲已停止，請重新載入並檢查上次進度。'),'遊戲意外停止');
+      return;
+    }
+    engine=null;
+    add40('主動退出 · 引擎已停止 '+exit42.code);
+    state.phase='exited';
+    setTimeout(allowReentry42,350);
+  }
+  function allowReentry42(){
+    if(!exit42.status || exit42.reenter)return;
+    const button=$('enter-again');
+    button.disabled=false;
+    if(document.activeElement===document.body)button.focus({preventScroll:true});
+  }
+  function confirmExit42(status,language='zh'){
+    if(stopped42() || !['saved','discarded','menu'].includes(status))return false;
+    const en=language==='en';
+    const labels={
+      saved:['進度已儲存在這部裝置。','Progress saved on this device.'],
+      discarded:['這次離開沒有儲存。原有存檔已保留。','Changes were not saved. Existing saves were kept.'],
+      menu:['原有存檔已保留。','Existing saves were kept.']
+    };
+    exit42.status=status;state.phase='exiting';
+    const panel=$('exit-screen'),btn=$('enter-again');
+    panel.lang=en?'en':'zh-HK';
+    $('exit-title').textContent=en?'Game closed':'已離開遊戲';
+    $('exit-detail').textContent=labels[status][en?1:0];
+    btn.textContent=en?'Re-enter game':'重新進入';
+    btn.disabled=true;
+    btn.onclick=()=>{
+      if(btn.disabled || exit42.reenter)return;
+      exit42.reenter=true;btn.disabled=true;
+      btn.textContent=en?'Reopening…':'重新進入中…';
+      location.reload();
+    };
+    document.body.classList.add('game-closed');
+    panel.hidden=false;
+    for(const item of document.body.children)if(item!==panel)item.inert=true;
+    const trace=diag.session?.trace;
+    if(trace){trace.inside=false;trace.user=false;}
+    add40('確認退出 '+status);
+    diagEnd('explicit-quit');
+    endWork42();
+    // Never strand the player if an engine shutdown callback fails.
+    setTimeout(()=>{if(!exit42.stopped && !exit42.reenter){add40('等候引擎結束逾時','E42');allowReentry42();}},5000);
+    return true;
+  }
+  function exitSnapshot42(){
+    return {status:exit42.status,stopped:exit42.stopped,code:exit42.code,reenter:exit42.reenter,
+      cancelled:exit42.aborted,inFlight:exit42.controllers.size};
+  }
+  function mb42(bytes){return (Math.floor((bytes+50000)/100000)/10).toFixed(1);}
+
   let engine = null;
   let engineWasmBytes = null;
   let engineWasmPath = null;
@@ -423,6 +499,7 @@
     if(s===diag.session) diagSchedulePersist(true);
   }
   function traceGame(stage,reason,minute) {
+    if(stopped42()) return false;
     try {
       if(!has40(stages40,stage)||!has40(reasons40,reason)||!Number.isInteger(minute)||minute< -1||minute>1440) return false;
       const t=diag.session.trace;
@@ -456,6 +533,7 @@
     add40(msg,stage.endsWith('_fail')?'A01':'',minute??-1);
   }
   function failure40(id,err) {
+    if(stopped42()) return;
     const t=diag.session?.trace;
     if(!t)return;
     const raw=err?.code, c=typeof raw==='string' && /^(network|timeout|http-[1-5]\d\d|checksum|size|manifest)$/.test(raw)?raw:'network';
@@ -937,7 +1015,7 @@
       runtime41:session.runtime41||null, cached41:session.cached41??null,
       checkpoint: session.checkpoint || null, discarded: session.discarded ?? null,
       lastDemand: session.lastDemand || null,
-      gameMark: session.gameMark || null, background: session.background || null,
+      gameMark: session.gameMark || null, background: session.background || null,download42:session.download42||null,
       phase: session.phase || null,
       outcome: session.outcome || (session.phase === 'running' ? 'running' : 'loading'),
       failedAt: session.failedAt || null,
@@ -1107,6 +1185,8 @@
     if (current.releaseId) {
       lines.push('版本：' + (current.gameVersion || '未明') + ' · ' + current.releaseId);
     }
+    const dl=current.download42;
+    if(dl)lines.push('DL42 '+dl.state+' '+dl.verifiedBytes+'/'+dl.totalBytes+' '+dl.lastPack+' '+(dl.complete?'unlocked':'1x'));
     if (stages.length) {
       const shown = stages.slice(-8);
       lines.push('階段：' + (stages.length > shown.length ? '… → ' : '')
@@ -1406,6 +1486,7 @@
   }
 
   function emitEvent(event) {
+    if(stopped42()) return;
     const payload = Object.assign({
       seq: ++state.seq,
       releaseId: activeManifest ? activeManifest.releaseId : null,
@@ -1434,6 +1515,7 @@
   }
 
   function registerHandler(fn) {
+    if(stopped42()) return {ok:false,error:'closed'};
     if (typeof fn !== 'function') {
       return { ok: false, error: 'handler must be a function' };
     }
@@ -1469,7 +1551,7 @@
     if (!el || !manifest) {
       return;
     }
-    el.textContent = (manifest.gameVersion || '1.0.0.41') + ' · 公開試玩版';
+    el.textContent = (manifest.gameVersion || '1.0.0.42') + ' · 本機試玩版';
   }
 
   function uiProgress(loaded, total, suffix) {
@@ -1503,6 +1585,7 @@
 
   let toastTimer = 0;
   function uiToast(text, sticky) {
+    if(stopped42()) return;
     if (!CFG.showToast) {
       return;
     }
@@ -1933,10 +2016,12 @@
         }
       }
     }
+    downloads.invalidate(asset);
     return null;
   }
 
   async function writeCache(asset, buffer) {
+    if(stopped42()) return null;
     if (CFG.forceNetwork) {
       return null;
     }
@@ -2031,7 +2116,8 @@
   }
   async function fetchBufferOnce(url, opts) {
     const options = opts || {};
-    const controller = new AbortController();
+    if(stopped42())throw exitError42();
+    const controller = new AbortController();exit42.controllers.add(controller);
     const reserved=options.expectedSize||0;
     load40.network+=reserved;load40.maxNetwork=Math.max(load40.maxNetwork,load40.network);
     let timedOut = false;
@@ -2129,7 +2215,7 @@
         }
       };
     } finally {
-      load40.network-=reserved;clearTimeout(timer);
+      exit42.controllers.delete(controller);load40.network-=reserved;clearTimeout(timer);
     }
   }
 
@@ -2184,7 +2270,7 @@
     }
     const seen = new Set();
     return requested.filter((id) => {
-      if (typeof id !== 'string' || !manifest || !manifest.packs[id] || id === manifest.core || seen.has(id)) {
+      if (typeof id !== 'string' || !manifest || !manifest.packs[id] || manifest.packs[id].enabled===false || (manifest.packs[id].optional===true && manifest.packs[id].enabled!==true) || id === manifest.core || seen.has(id)) {
         return false;
       }
       seen.add(id);
@@ -2351,6 +2437,7 @@
   }
 
   function publishAsset(sha, event) {
+    if(stopped42()) return;
     assetLast.set(sha, event);
     const set = assetSubs.get(sha);
     if (set) {
@@ -2361,6 +2448,7 @@
   }
 
   function ensureAsset(asset, meta) {
+    if(stopped42()) return Promise.reject(exitError42());
     const key = asset.sha256;
     assetSizes.set(key, asset.size);
     if (prefetchQueued.has(key)) {
@@ -2469,6 +2557,7 @@
             success40(info.id);
             return result;
           } catch (err) {
+            if(stopped42()) throw exitError42();
             lastErr = err;
             failure40(info.id,err);
           }
@@ -2565,9 +2654,11 @@
             success40(info.id);
             return result;
           } catch (err) {
+            if(stopped42()) throw exitError42();
             lastErr = err;
             failure40(info.id,err);
             if (err && err.code === 'checksum') {
+              downloads.invalidate(asset);
               try { await stores.opfs.delete(asset.sha256); } catch (_) {}
               try { await stores.cache.delete(asset.sha256); } catch (_) {}
             }
@@ -2610,6 +2701,7 @@
   }
 
   function emitAssetError(err, targetId, requestId, packId) {
+    if(stopped42()) return;
     const retryable = !err || err.retryable !== false;
     const code = (err && err.code) || (err && err.status ? 'http-' + err.status : 'network');
     const event = emitEvent({
@@ -2667,6 +2759,7 @@
   }
 
   async function runPackRequest(targetId, requestId) {
+    if(stopped42()) return;
     let plan;
     try {
       plan = topoPlan(activeManifest, targetId);
@@ -2759,6 +2852,7 @@
             err.assetId = pack.id;
             throw err;
           }
+          if(stopped42())return;
           diagPackEvent('handoff', pack.id, { bytes: pack.size, from: res.from });
           diagPackActive(pack.id, 'handoff');
           const fsPath = packFsPath(pack);
@@ -2807,6 +2901,7 @@
           releasedPacks.add(pack.id);
         });
       })().catch((err) => {
+        if(stopped42())return;
         diagPackEvent('fail', pack.id, { code: (err && err.code) || 'error' });
         diagPackActive(pack.id, '');
         throw err;
@@ -2826,6 +2921,7 @@
   }
 
   function emitReady(targetId, requestId, plan, tracker) {
+    if(stopped42()) return;
     if (targetId === activeManifest.core) {
       const core = existingPackRecord({ id: activeManifest.core });
       emitEvent({
@@ -2989,6 +3085,7 @@
   const MARKS = new Set(['engine_ready', 'home', 'menu_ready', 'scene_prepare', 'scene_ready', 'shop', 'open', 'first_order']);
 
   function mark(name, detailJSON) {
+    if(stopped42()) return;
     if (typeof name !== 'string' || !MARKS.has(name)) {
       return { ok: false, code: 'unknown-mark', allowed: Array.from(MARKS) };
     }
@@ -3141,7 +3238,93 @@
     const bar = $('transfer'), info = $('download-info'), pause = $('pause-download');
     const wifi = $('wifi-only'), confirm = $('wifi-confirm'), link = navigator.connection;
     const targets = new Map(), saved = new Set();
-    let deferredLarge=false;
+    let missing42=false,waiting=false, lastPack='', generation=0, gate=null, pulse=0, active=false;
+    function shopDelay42(size) {
+      if (size>1048576 || priority41()) return 2200;
+      if (link?.saveData || /2g|3g/.test(link?.effectiveType)) return 1600;
+      if (size>smallLimit) return 720;
+      return size>131072 ? 180 : 95;
+    }
+    function complete42() {
+      return total>0 && saved.size===targets.size && done===total;
+    }
+    function state42() {
+      const complete=complete42();
+      let reason='', phase='downloading';
+      if(stopped42()){phase='waiting';reason='closed';}
+      else if (complete) phase='complete';
+      else if (!navigator.onLine) {phase='offline';reason='offline';}
+      else if (error) {phase='failed';reason=error==='下載失敗'?'error':error==='空間不足'?'quota':'storage';}
+      else if (paused || suspended41() || (wifi.checked&&!confirmed)) {
+        phase='waiting';reason=paused?'paused':suspended41()?'hidden':'wifi';
+      } else if (!started || (!scanned&&!missing42)) phase='checking';
+      else if (scanned && !current && blocked()) {phase='waiting';reason='priority';}
+      return {gameVersion:state.gameVersion||'',releaseId:state.releaseId||'',state:phase,complete,
+        verifiedBytes:done,totalBytes:total,verifiedPacks:saved.size,totalPacks:targets.size,
+        lastPack,reason,retryable:!!error||paused||phase==='offline',waiting};
+    }
+    function event42(action) {
+      const v=state42();
+      add40('DL42 '+action+' '+v.releaseId+' '+v.state+'/'+v.reason+' '+done+'/'+total+' '+lastPack+' '+(suspended41()?'hidden':'visible'));
+    }
+    function invalidate(a) {
+      if(stopped42())return false;
+      if (!saved.delete(a.sha256)) return;
+      done-=targets.get(a.sha256).a.size;
+      finished=0;event42('lost');render();run42();
+    }
+    // Presentation only. Readiness, cache verification and scheduling stay live.
+    let presented=null;
+    function present(verified,bytes,ready) {
+      if(stopped42() || !waiting || !Number.isSafeInteger(verified) || verified<0 ||
+         bytes!==total || bytes<=0 || verified>bytes || typeof ready!=='boolean')return;
+      presented={verified,bytes,ready:ready && complete42()};
+      render();
+    }
+    function setWaiting(value) {
+      if(stopped42())return false;
+      if (waiting!==!!value) {
+        waiting=!!value;presented=null;
+        if (waiting) busyUntil=0;
+        event42(waiting?'wait':'leave');
+        if(!waiting)render();
+      }
+      if (waiting && activeManifest && !started) start();
+      return true;
+    }
+    function retry() {
+      if(stopped42())return false;
+      if (complete42()) return true;
+      recovery=false;paused=false;pref('pause',false);
+      if (error==='儲存失敗' && !primaryStore?.available) {
+        cacheInitTried=false;
+        initStorage().then(()=>{error='';run42();render();}).catch(()=>{error='儲存失敗';render();});
+      } else {
+        storageRetry=error==='儲存失敗'||error==='空間不足';
+        error='';run42();
+      }
+      event42('retry');render();
+      if(waiting && wifi.checked && !confirmed && navigator.onLine && !suspended41() &&
+          $('diagnostics-panel').hidden) {
+        diagOpen();
+        confirm.focus({preventScroll:true});
+      }
+      return true;
+    }
+    function run42() {
+      if (!started) return;
+      if (!pulse) pulse=setInterval(()=>{
+        if(suspended41())return;
+        render();
+        if(finished && bar.hidden && Date.now()-finished>3200){clearInterval(pulse);pulse=0;}
+      },500);
+      if (active || complete42()) return;
+      active=true;
+      const epoch=generation;
+      work(epoch).catch(()=>{if(epoch===generation){error='下載失敗';scanned=true;render();}})
+        .finally(()=>{if(epoch===generation){active=false;if(!complete42()&&!error)run42();}});
+    }
+
     const smallLimit=512*1024;
     let done = 0, total = 0, started = false, scanned = false, confirmed = false;
     let busyUntil = 0, error = '', status = '', current = '', finished = 0, peak = 0;
@@ -3154,19 +3337,23 @@
     let paused = pref('pause'), recovery=false, storageRetry=false;
     wifi.checked = pref('wifi');
     function prepare(m) {
+      presented=null;generation++;active=started=scanned=waiting=missing42=false;lastPack=current=error='';finished=0;gate=null;
+      if(pulse){clearInterval(pulse);pulse=0;}
       targets.clear(); saved.clear(); total = done = 0;
       const rank = id => /^(shop|menu|sample|staff|cast|guest|queue|crew)\./.test(id) ? 0 : 1;
       for (const id of [...(m.startupPrefetch || []), ...Object.keys(m.packs).sort((a,b)=>rank(a)-rank(b))]) {
         const a = m.packs[id];
-        if (!a || targets.has(a.sha256)) continue;
+        if (!a || a.enabled===false || (a.optional===true && a.enabled!==true) || targets.has(a.sha256)) continue;
         targets.set(a.sha256, {id,a}); total += a.size;
       }
     }
     function credit(a) {
+      if(stopped42())return false;
       if (!targets.has(a.sha256) || saved.has(a.sha256)) return;
-      saved.add(a.sha256); done += a.size;deferredLarge=false;
+      saved.add(a.sha256); done += a.size;lastPack=targets.get(a.sha256).id;
+      if (started && complete42()) render();
     }
-    function snapshot() { return {status,done,total,count:saved.size,current,peak,paused,scanned}; }
+    function snapshot() { return {presented:presented && {...presented},status,done,total,count:saved.size,current,peak,paused,scanned}; }
     function blocked() {
       if (paused) return recovery ? '上次未正常結束，已暫停' : '已暫停';
       if (suspended41()) return '分頁隱藏';
@@ -3175,14 +3362,16 @@
       if (wifi.checked && !confirmed) return '等候 Wi-Fi';
       if (error) return error;
       if (!scanned) return '核對快取';
-      if (priority41() || performance.now()<busyUntil) return '等候操作完成';
-      if (diag.session?.trace?.inside && deferredLarge) return '大包留待主選單';
+      if (priority41() || (!waiting && performance.now()<busyUntil)) return '等候操作完成';
+
       return '';
     }
     function render() {
-      const complete = total && done === total;
-      const pct = total ? Math.floor(100*done/total) : 0;
-      const mb = bytes => (bytes/1e6).toFixed(1);
+      if(stopped42())return false;
+      const complete=complete42();
+      if(started && gate!==complete){gate=complete;event42(complete?'unlocked':'1x');}
+      const pct = total ? Math.min(complete?100:99, Math.floor(100*done/total)) : 0;
+      const mb = mb42;
       status = complete ? '已完成' : blocked() || '背景下載';
       const line = status + ' ' + pct + '%　' + mb(done) + ' / ' + mb(total) + ' MB';
       info.textContent = (status==='背景下載'?'':'背景下載 · ') + line;
@@ -3191,9 +3380,12 @@
         !!(finished && Date.now()-finished>3200);
       const strip=started && !(finished && Date.now()-finished>3200) ? '22px' : '0px';
       if(document.documentElement.style.getPropertyValue('--strip')!==strip)document.documentElement.style.setProperty('--strip',strip);
-      if (bar.textContent!==line) {
-        bar.textContent=line;
-        bar.style.setProperty('--done',pct+'%');
+      const view=waiting && presented;
+      const percent=view ? Math.min(view.ready?100:99, Math.floor(100*view.verified/view.bytes)) : pct;
+      const label=view ? (view.ready?'已完成':blocked()||'背景下載')+' '+percent+'%　'+mb(view.verified)+' / '+mb(view.bytes)+' MB' : line;
+      if (bar.textContent!==label) {
+        bar.textContent=label;
+        bar.style.setProperty('--done',percent+'%');
       }
       pause.textContent = paused ? '繼續' : error ? '重試' : '暫停';
       pause.disabled = !!complete;
@@ -3202,19 +3394,15 @@
       const note = status + (current ? ' · '+current : '') + ' · '+pct+'%';
       if (diag.session && diag.session.background!==note) {
         diag.session.background=note;
+        diag.session.download42=state42();
         diagSchedulePersist(false);
       }
     }
-    pause.onclick = async () => {
-      if (!paused && ['儲存失敗','空間不足'].includes(error))storageRetry=true;
-      if (!paused && error === '儲存失敗' && !primaryStore?.available) {
-        cacheInitTried=false;
-        await initStorage();
-      }
-      if (error && !paused) {add40('手動重試 '+error);error = '';} else paused=!paused;
-      recovery=false; pref('pause',paused); render();
+    pause.onclick = () => {
+      if(paused||error){retry();return;}
+      paused=true;pref('pause',true);event42('pause');render();
     };
-    function reset() { confirmed=false; render(); }
+    function reset() { confirmed=false; if(started)event42('visibility/network');render(); }
     wifi.onchange = () => { pref('wifi',wifi.checked); reset(); };
     confirm.onclick = () => { confirmed=true; render(); };
     document.addEventListener('visibilitychange',reset);
@@ -3222,38 +3410,48 @@
     window.addEventListener('online',()=>{if(error==='下載失敗') error='';reset();});
     link?.addEventListener?.('change',reset);
     window.addEventListener('pointerdown',()=>{busyUntil=performance.now()+1100;},true);
-    async function work() {
+    async function work(epoch) {
       await prefetchSettleChain;
-      while(priority41())await delay(350);
+      while(epoch===generation && priority41())await delay(350);
+      if(epoch!==generation)return;
       let present;
       try {
         const names = await stores.opfs.list();
         if (!CFG.disableCacheStorage && await ensureCacheStore()) names.push(...await stores.cache.list());
         present = new Set(names);
       } catch (_) { /* Fall back to verified reads if enumeration is unavailable. */ }
+      if (epoch!==generation)return;
+      // Missing records prove incompleteness. Presence alone never grants credit.
+      missing42=!!present && Array.from(targets.keys()).some(k=>!saved.has(k)&&!present.has(k));
       for (const [sha,{a}] of targets) {
         if (saved.has(sha) || (present && !present.has(sha))) continue;
-        while (priority41() || performance.now()<busyUntil) await delay(400);
-        if(diag.session?.trace?.inside && a.size>smallLimit)continue;
+        while (epoch===generation && (priority41() || (!waiting && performance.now()<busyUntil))) await delay(250);
+        if(epoch!==generation)return;
+
         if (!saved.has(sha)) await readCached(a);
-        await delay(diag.session?.trace?.inside?160:30);
+        // OPFS and SHA-256 both yield. Only throttle inside an active shop.
+        if (diag.session?.trace?.inside) await delay(160);
       }
+      if(epoch!==generation)return;
       scanned=true;
-      while (done<total) {
+      while (epoch===generation && !complete42()) {
         if (blocked()) { await delay(500); continue; }
         let next;
         const inShop=diag.session?.trace?.inside;
         for(const item of targets){
           if(!saved.has(item[0]) && (!inShop || item[1].a.size<=smallLimit)){next=item;break;}
         }
-        if(!next){deferredLarge=true;await delay(800);continue;}
+        // Large packs run one at a time after small packs. Never mount them here.
+        if(!next) next=Array.from(targets).find(([key])=>!saved.has(key));
+        if(!next)return;
         const [sha,{a,id}]=next;
         try {
           const space = await navigator.storage?.estimate?.().catch(()=>null);
           if (space && space.quota-space.usage < 16777216 + a.size*2) {
             error='空間不足'; add40('預估空間不足','S01');continue;
           }
-          if (blocked() || saved.has(sha) || (diag.session?.trace?.inside && a.size>smallLimit)) continue;
+          if(epoch!==generation)return;
+          if (blocked() || saved.has(sha)) continue;
           if (!primaryStore?.available) { add40('儲存不可用','S01');error='儲存失敗'; continue; }
           current=id; peak=Math.max(peak,a.size);
           life41.background=life41.lastBackground=id;
@@ -3265,13 +3463,16 @@
             if (!saved.has(sha)) error='儲存失敗';
             else if(storageRetry){add40('儲存重試成功');storageRetry=false;}
           } finally { releaseAssetConsumer(sha);life41.background='';life41.inflight--; }
-        } catch (err) { if(!err?.deferred41)error='下載失敗'; }
+        } catch (err) { if(epoch===generation && !err?.deferred41)error='下載失敗'; }
         current='';
-        await delay(diag.session?.trace?.inside ? 2200 : link?.saveData || /2g|3g/.test(link?.effectiveType) ? 1600 : 400);
+        if(epoch!==generation)return;
+        if (error) {event42('error');render();}
+        await delay(diag.session?.trace?.inside ? shopDelay42(a.size) : link?.saveData || /2g|3g/.test(link?.effectiveType) ? 1600 : waiting ? 55 : 400);
       }
       render();
     }
     function start() {
+      if(stopped42())return false;
       if (started) return;
       if (diag.session?.recover) {
         paused=true;
@@ -3280,19 +3481,20 @@
         recovery=true;
       }
       started=true; render();
-      const tick=setInterval(()=>{
-        if(suspended41())return;
-        render();
-        if (finished && bar.hidden && Date.now()-finished>3200) clearInterval(tick);
-      },500);
-      setTimeout(()=>work().catch(()=>{error='下載失敗';scanned=true;render();}),800);
+      setTimeout(run42,800);
     }
-    return {prepare,credit,start,snapshot};
+    function stop() {
+      presented=null;generation++;started=waiting=active=false;
+      current='';status='已停止';
+      if(pulse){clearInterval(pulse);pulse=0;}
+      bar.hidden=true;document.documentElement.style.setProperty('--strip','0px');
+    }
+    return {prepare,credit,start,snapshot,state42,present,setWaiting,retry,invalidate,stop};
   })();
 
   function getState() {
     return {
-      background: downloads.snapshot(),
+      download42:downloads.state42(),background: downloads.snapshot(),
       runtime41:snapshot41(),
       phase: state.phase,
       running: state.running,
@@ -3477,6 +3679,7 @@
       if(life41.engines)throw new Error('engine already initialized');
       life41.engines++;
       engine = new Engine({
+        onExit:engineExit42,
         executable: manifest.engine.executable || 'index',
         canvasResizePolicy: 0,
         focusCanvas: true,
@@ -3673,7 +3876,7 @@
   });
 
   const api = {
-    version: 'web41-loader-public41-support-1',
+    version: 'web42-loader-public42-sync-1',
     registerHandler,
     requestPack,
     retryPack,
@@ -3684,6 +3887,14 @@
     mark,
     checkForUpdate,
     rollback,
+    speed42(stage,speed) {
+      if (!['locked','unlocked','blocked','selected'].includes(stage) || !Number.isInteger(speed) || speed<0 || speed>16) return false;
+      const v=downloads.state42();
+      add40('DL42 '+stage+' '+speed+'x '+v.verifiedBytes+'/'+v.totalBytes+' '+v.lastPack);
+      return true;
+    },
+    confirmExit42,getExitState:exitSnapshot42,
+    presentDownload42:downloads.present,getDownloadState:downloads.state42,setDownloadWaiting:downloads.setWaiting,retryDownload:downloads.retry,
     getState,
     getMetrics,
     getDiagnostics: diagSummary,

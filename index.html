@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,viewport-fit=cover">
 <link rel="icon" href="index.icon.png">
-<title>餐餐餐廳 · 1.0.0.41 公開試玩版</title>
+<title>餐餐餐廳 · 1.0.0.42 公開試玩版</title>
 <style>
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;font:17px system-ui,sans-serif}
@@ -57,14 +57,40 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
 #diagnostics-panel:not([hidden])~#trace-review{display:none}
 #trace-manual{width:100%;height:120px;user-select:text;-webkit-user-select:text}
 #timeline{white-space:pre-wrap;max-height:29dvh;overflow:auto;font:14px/1.5 system-ui;background:#071c1b;padding:8px;overflow-wrap:anywhere}
+body.game-closed > :not(#exit-screen){display:none!important;pointer-events:none!important}
+#exit-screen[hidden]{display:none}
+#exit-screen{
+ position:fixed;inset:0;z-index:2147483647;display:flex;overflow:auto;
+ padding:calc(env(safe-area-inset-top,0px) + 14px) calc(env(safe-area-inset-right,0px) + 16px) calc(env(safe-area-inset-bottom,0px) + 14px) calc(env(safe-area-inset-left,0px) + 16px);
+ background:radial-gradient(ellipse at top,#216055,#0c3735 74%);color:#143f39;text-align:center;overscroll-behavior:contain;
+}
+#exit-screen article{margin:auto;width:min(100%,400px);padding:26px 24px;background:#fff7e2;border-radius:15px;box-shadow:0 7px 0 #062824,0 14px 30px #041d1b66}
+#exit-screen header{display:flex;align-items:center;justify-content:center;gap:10px;font-weight:800;letter-spacing:.09em;padding-bottom:16px;border-bottom:2px dashed #cdbf96}
+#exit-screen img{width:44px;height:44px;border-radius:10px}
+#exit-screen h1{font-size:clamp(24px,7vw,32px);margin:22px 0 8px;line-height:1.25}
+#exit-screen p{margin:0 0 23px;color:#35594e;font-size:16px;line-height:1.55;text-wrap:balance}
+#enter-again{appearance:none;width:100%;margin:0;padding:13px;min-height:50px;border:0;border-radius:9px;background:#962e25;box-shadow:0 4px 0 #631f1b;color:#fff8e9;font:700 19px system-ui;touch-action:manipulation;cursor:pointer}
+#enter-again:disabled{background:#675c50;box-shadow:none;cursor:default}
+#enter-again:focus-visible{outline:3px solid #20655b;outline-offset:5px}
+#enter-again:active:enabled{transform:translateY(2px);box-shadow:0 2px 0 #631f1b}
+@media(max-height:440px){#exit-screen article{padding:14px 22px}#exit-screen header{padding-bottom:9px}#exit-screen img{width:32px;height:32px}#exit-screen h1{margin:11px 0 6px;font-size:24px}#exit-screen p{margin-bottom:13px}}
+
 </style>
 </head>
-<body><div id="transfer" hidden></div>
+<body>
+<main id="exit-screen" data-rtt-ui hidden aria-labelledby="exit-title">
+ <article>
+  <header><img src="index.icon.png" alt="">餐餐餐廳</header>
+  <h1 id="exit-title">已離開遊戲</h1>
+  <p id="exit-detail" role="status"></p>
+  <button id="enter-again" type="button" disabled>重新進入</button>
+ </article>
+</main><div id="transfer" hidden></div>
 <canvas id="canvas" tabindex="0" aria-label="餐餐餐廳遊戲畫面"></canvas>
 <div id="boot" role="status" aria-live="polite">
   <img src="index.icon.png" alt="" onerror="this.hidden=true">
   <h1>餐餐餐廳</h1>
-  <p id="boot-version">1.0.0.41 公開試玩版</p>
+  <p id="boot-version">1.0.0.42 公開試玩版</p>
   <progress id="boot-progress" max="1" value="0"></progress>
   <p id="boot-msg">準備載入</p>
   <p id="boot-error" role="alert"></p>
@@ -95,8 +121,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   </div>
 </div>
 <button id="trace-review" data-rtt-ui hidden>查看上次中斷</button>
-<script src="mobile39.js?v=public41-support-1"></script>
-<script src="index.js?v=public41-support-1"></script>
+<script src="mobile39.js?v=public42-sync-1"></script>
+<script src="index.js?v=public42-sync-1"></script>
 <script>
 // WebGL forbids rebinding an index buffer as ARRAY_BUFFER. Route uploads through COPY_WRITE_BUFFER.
 (() => {
@@ -126,6 +152,6 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   };
 })();
 </script>
-<script src="loader.js?v=public41-support-1"></script>
+<script src="loader.js?v=public42-sync-1"></script>
 </body>
 </html>
