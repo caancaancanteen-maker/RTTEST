@@ -17,15 +17,15 @@
     cacheName: 'rtt39-public39-2-assets-v1',
     metaKey: 'rtt39.public39-2.meta.v1',
     forceKey: 'rtt39.public39-2.force.v1',
-    diagKey: 'rtt40.reload-diagnostics.v1',
-    diagMaxSessions: 8,
+    diagKey: 'rtt40.tab-trace.v2',
+    diagMaxSessions: 4,
     diagMaxEvents: 48,
     diagMaxMotionEvents: 48,
     diagMaxPackEvents: 64,
     diagActivityGapMs: 30000,
-    prefetchConcurrency: 6,
+    prefetchConcurrency: 2,
     prefetchRetainMs: 1500,
-    materializeConcurrency: 2,
+    materializeConcurrency: 1,
     startupPrefetch: [],
     showToast: true
   }, TEST_CONFIG);
@@ -47,7 +47,7 @@
   }
 
   const metrics = {
-    loader: 'web40-loader-public40-arrival-1',
+    loader: 'web40-loader-public40-trace-1',
     startedAt: new Date().toISOString(),
     networkRequests: 0,
     networkBytes: 0,
@@ -147,13 +147,13 @@
       return;
     }
     diag.motionPersistScheduled = true;
-    Promise.resolve().then(() => {
+    setTimeout(() => {
       diag.motionPersistScheduled = false;
       diagPersist();
       if (refresh) {
         diagRefreshIfOpen();
       }
-    });
+    }, 450);
   }
 
   function diagErrorClass(value) {
@@ -201,6 +201,7 @@
       motion.recent.splice(0, motion.recent.length - CFG.diagMaxMotionEvents);
     }
     motion.last = event;
+    motionTrace40(safeStage,safePack,safeMinute);
 
     const removeOne = (stage, allowUnpackedFallback) => {
       for (let pass = 0; pass < (allowUnpackedFallback && safePack ? 2 : 1); pass++) {
@@ -275,6 +276,11 @@
       lifecycle.recent.splice(0, lifecycle.recent.length - CFG.diagMaxPackEvents);
     }
     lifecycle.last = event;
+    if(stage==='confirm-reject'||stage==='copy-fail')add40(pack+' '+stage,'A01');
+    if(stage==='confirm'||stage==='copy-end')session.trace.lastOK=pack+' '+stage;
+    if (assetConsumers.has(activeManifest.packs[pack].sha256) && (downloads.snapshot().current !== pack || assetConsumers.get(activeManifest.packs[pack].sha256)>1)) {
+      session.lastDemand = {pack, stage:safeStage};
+    }
     diagSchedulePersist(true);
   }
 
@@ -298,9 +304,143 @@
     diagPackActive(pack, '');
   }
 
+  const labels40 = {
+    R01:'疑似中斷，原因未明',G01:'玩家確認返回主選單（正常）',G02:'未配對玩家操作的返回',
+    W01:'圖像環境失去',N01:'下載失敗',S01:'本機儲存異常',A01:'資源處理失敗',J01:'程式執行錯誤'
+  };
+  const stages40 = {title:'主選單',enter_shop:'進店',return_request:'要求返回',return_done:'完成返回',cancel_load:'取消載入',load_failed:'載入失敗'};
+  const reasons40 = {boot:'啟動',new:'新店',continue:'繼續',trial:'試玩',user:'玩家操作',cancel:'取消',load:'載入',internal:'內部流程',unknown:'原因待查'};
+  const motion40 = {first_order:'首單',payment:'收款',threat_viral:'食評廣傳',threat_begin:'食評開始',threat_end:'食評結束',departure:'離店',clear_start:'開始清枱',clear_done:'清枱完成',admitted:'接客',hold:'等待',resume:'恢復',mount_fail:'掛載失敗',decode_fail:'解碼失敗'};
+  const has40 = (o,k)=>typeof k==='string' && Object.prototype.hasOwnProperty.call(o,k);
+  let persist40=true;
+  function newTrace40() {
+    return {seq:0,rows:[],codes:{},inside:false,user:false,bridge:false,minute:-1,holds:[],pending:[],lastOK:null};
+  }
+  function add40(text,code='',minute=-1,s=diag.session) {
+    if (!s?.trace) return;
+    const t=s.trace;
+    if (minute>=0) t.minute=minute;
+    const row={n:++t.seq,ms:s===diag.session?Math.round(nowMs()-diag.startedMs):null,minute,code,text};
+    if (code) {
+      t.codes[code]=(t.codes[code]||0)+1;
+      if (code!=='G01') t.abnormal=true;
+    }
+    t.rows.push(row);
+    if(t.rows.length>52) {
+      const i=t.rows.findIndex((r,i)=>i<36 && !r.code && !/收款|廣傳|清枱|進店|返回|等待|恢復/.test(r.text));
+      t.rows.splice(i<0?0:i,1);
+    }
+    if(s===diag.session) diagSchedulePersist(true);
+  }
+  function traceGame(stage,reason,minute) {
+    try {
+      if(!has40(stages40,stage)||!has40(reasons40,reason)||!Number.isInteger(minute)||minute< -1||minute>1440) return false;
+      const t=diag.session.trace;
+      t.bridge=true;
+      let code='';
+      if(stage==='enter_shop'){t.inside=true;t.user=false;}
+      if(stage==='return_request') t.user=t.inside && reason==='user';
+      if(stage==='cancel_load'||stage==='load_failed') t.user=false;
+      if(stage==='return_done'||stage==='title'){
+        if(t.inside) code=t.user?'G01':'G02';
+        t.inside=t.user=false;
+      }
+      add40(stages40[stage]+' · '+reasons40[reason],code,minute);
+      return true;
+    } catch (_) {return false;}
+  }
+  function motionTrace40(stage,pack,minute) {
+    const t=diag.session.trace;
+    if(minute!==null)t.minute=minute;
+    if(!has40(motion40,stage))return;
+    let msg=motion40[stage]+(pack?' '+pack:'');
+    if(stage==='hold'){
+      t.holds.push({pack,at:Math.round(nowMs()-diag.startedMs)});
+      if(t.holds.length>12)t.holds.shift();
+    } else if(stage==='resume'){
+      const i=t.holds.findIndex(x=>!pack||x.pack===pack||!x.pack);
+      if(i>=0)msg+=' '+Math.max(0,Math.round(nowMs()-diag.startedMs)-t.holds.splice(i,1)[0].at)+' ms';
+      else msg+='（開始時間未知）';
+    }
+    add40(msg,stage.endsWith('_fail')?'A01':'',minute??-1);
+  }
+  function failure40(id,err) {
+    const t=diag.session?.trace;
+    if(!t)return;
+    const raw=err?.code, c=typeof raw==='string' && /^(network|timeout|http-[1-5]\d\d|checksum|size|manifest)$/.test(raw)?raw:'network';
+    const key=has40(activeManifest?.packs||{},id)||id==='engine'?id:'manifest';
+    if(!t.pending.includes(key))t.pending.push(key);
+    if(t.pending.length>12)t.pending.shift();
+    add40(key+' '+c+' · 待恢復',/^(checksum|size|manifest)$/.test(c)?'A01':'N01');
+  }
+  function success40(id) {
+    const t=diag.session?.trace;
+    if(!t)return;
+    const i=t.pending.indexOf(id);
+    if(i>=0){t.pending.splice(i,1);add40(id+' 重試成功');}
+  }
+  function startTrace40(s){
+    s.trace=newTrace40();
+    const prev=diag.store.sessions.find(x=>x.id===s.previousTabId);
+    if(prev?.trace && !prev.endedAt && prev.trace.inside && !prev.trace.codes.R01 && s.navigation.type==='reload'){
+      add40('缺少進店後結束紀錄，尾段可能缺失','R01',-1,prev);
+      s.recover=true;
+    }
+  }
+  function text40(s) {
+    const t=s?.trace;
+    if(!t)return '無可用紀錄';
+    const lines=[(s.releaseId||'版本未知')+' · '+(s.loader||'載入器未知'),
+      '導覽 '+(s.navigation?.type||'未知')+' · '+(s.endReason|| (s===diag.session?'本頁':'缺結束紀錄'))+' · '+(s.visibility||'未知'),
+      '最後階段 '+(s.gameMark||s.phase||'未知')+' · 分頁回收訊號 '+(s.discarded==null?'未知':s.discarded?'有':'無'),
+      '轉場訊號 '+(t.bridge?'已接收':'未知')+' · 營業 '+(t.minute<0?'未知':t.minute+' 分')+' · '+(s.background||'下載未知')];
+    for(const [c,n] of Object.entries(t.codes)) lines.push(c+' '+labels40[c]+' ×'+n);
+    if(s.webglContextLost)lines.push('WebGL 失去 '+s.webglContextLost+'／恢復 '+s.webglContextRestored);
+    if(s.failedCode)lines.push('載入失敗 '+s.failedPhase+' '+s.failedCode);
+    if(s.lastDemand)lines.push('按需 '+s.lastDemand.pack+' '+s.lastDemand.stage);
+    if(t.lastOK)lines.push('最近成功 '+t.lastOK);
+    if(s.motion?.last)lines.push('最近動作 '+s.motion.last.stage+' '+(s.motion.last.pack||''));
+    for(const x of s.motion?.active||[])lines.push('未配對 '+x.stage+' '+(x.pack||''));
+    for(const x of s.packLifecycle?.active||[])lines.push('未完成 '+x.stage+' '+x.pack);
+    if(t.pending.length)lines.push('未見恢復 '+t.pending.join('、'));
+    if(t.seq>t.rows.length)lines.push('已省略部分較早事件');
+    for(const x of t.rows)lines.push('#'+x.n+' '+(x.ms===null?'下次啟動':'+'+(x.ms/1000).toFixed(2)+'s')+
+      (x.minute>=0?' 營業'+x.minute+'分':'')+' '+(x.code?x.code+' ':'')+x.text);
+    return lines.join('\n');
+  }
+  function report40(){
+    const [current,previous]=diag.store.sessions;
+    const recent=diag.store.sessions.find(s=>s.trace?.abnormal);
+    return ['只在此分頁保留有限紀錄，尾段可能缺失。'+(persist40?'':'儲存失效，僅本頁可見。'),
+      previous&&current.previousTabId===previous.id?'上次與本分頁有關聯線索':'上次分頁關聯未知',
+      '【最近異常】',recent?text40(recent):'尚未觀察到異常',
+      '【上次】',previous&&recent===previous?'見最近異常':text40(previous),
+      '【本次】',recent===current?'見最近異常':text40(current)].join('\n');
+  }
+  function setup40(){
+    $('trace-review').onclick=diagOpen;
+    $('trace-copy').onclick=async()=>{
+      const box=$('trace-manual'),msg=$('trace-status'),value=report40();
+      box.hidden=true;
+      try{await navigator.clipboard.writeText(value);msg.textContent='已複製診斷';}
+      catch(_){msg.textContent='請長按選取文字並複製';box.hidden=false;box.value=value;box.focus();box.select();}
+    };
+    const canvas=$('canvas');
+    function fit(){
+      const ratio=window.devicePixelRatio||1;
+      const w=Math.round(canvas.clientWidth*ratio),h=Math.round(canvas.clientHeight*ratio);
+      if(w&&h&&(canvas.width!==w||canvas.height!==h)){
+        canvas.width=w;canvas.height=h;
+      }
+    }
+    fit();
+    if(window.ResizeObserver)new ResizeObserver(fit).observe(canvas);
+    window.addEventListener('resize',fit);
+  }
+
   function diagReadStore() {
     try {
-      const raw = localStorage.getItem(CFG.diagKey);
+      const raw = sessionStorage.getItem(CFG.diagKey);
       if (!raw) {
         return { schema: 1, sessions: [] };
       }
@@ -322,7 +462,10 @@
       return false;
     }
     try {
-      localStorage.setItem(CFG.diagKey, JSON.stringify(diag.store));
+      diag.session.visibility = document.visibilityState;
+      diag.session.checkpoint = new Date().toISOString(); persist40=false;
+      sessionStorage.setItem(CFG.diagKey, JSON.stringify(diag.store));
+      persist40=true;
       return true;
     } catch (_) {
       return false;
@@ -345,6 +488,7 @@
       event.phase = diagSafeToken(phase, 'unknown');
     }
     session.events.push(event);
+    if(['visibility','lifecycle','retry','fallback','failure'].includes(type)) add40(type+' '+event.code);
     if (session.events.length > CFG.diagMaxEvents) {
       session.events.splice(0, session.events.length - CFG.diagMaxEvents);
     }
@@ -396,6 +540,10 @@
     if (!diag.session) {
       return;
     }
+    diag.session.gameMark = name;
+    if(name==='shop'){diag.session.trace.inside=true;$('trace-review').hidden=true;}
+    if(name==='home' && diag.session.recover) $('trace-review').hidden=false;
+    add40('遊戲 '+name);
     diagAddEvent('mark', diagSafeToken(name, 'unknown'));
     diagPersist();
   }
@@ -438,6 +586,7 @@
       return;
     }
     const safeKind = diagSafeToken(kind, 'error');
+    if(kind==='script'||kind==='rejection')add40(DIAG_ERROR_CLASSES.has(errorClass)?errorClass:'Unknown','J01');
     if (safeKind === 'script') {
       session.scriptErrors++;
     } else if (safeKind === 'rejection') {
@@ -458,7 +607,7 @@
     if (session.events.length > CFG.diagMaxEvents) {
       session.events.splice(0, session.events.length - CFG.diagMaxEvents);
     }
-    diagPersist();
+    diagSchedulePersist(true);
   }
 
   function diagFail(err, bootPhase) {
@@ -475,6 +624,7 @@
     session.failedAt = new Date().toISOString();
     session.failedPhase = diagSafeToken(failure, 'boot');
     session.failedCode = diagSafeToken((err && err.code) || 'error', 'error');
+    if(['engine-init','engine-start'].includes(failure))add40(failure,'J01');if(failure==='core-mount')add40(failure,'A01');
     diagAddEvent('failure', session.failedPhase);
     diagPersist();
     diagRefreshIfOpen();
@@ -490,6 +640,7 @@
       diag.session.webglContextRestored++;
     }
     diagAddEvent('webgl', kind);
+    add40(kind==='lost'?'WebGL 失去':'WebGL 已恢復',kind==='lost'?'W01':'');
     diagPersist();
   }
 
@@ -536,6 +687,7 @@
       return;
     }
     diag.session.endedAt = new Date().toISOString();
+    add40('離頁 '+reason);
     diag.session.endReason = diagSafeToken(reason, 'pagehide');
     diagPersist();
   }
@@ -574,8 +726,20 @@
       endedAt: null,
       endReason: null
     };
+    session.loader = metrics.loader;
+    session.discarded = typeof document.wasDiscarded === 'boolean' ? document.wasDiscarded : null;
+    try {
+      session.previousTabId = sessionStorage.getItem(CFG.diagKey + '.last');
+      sessionStorage.setItem(CFG.diagKey + '.last', session.id);
+    } catch (_) {}
     diag.session = session;
+    if (window.opener && navigationInfo.type==='navigate') {
+      diag.store.sessions=[];session.previousTabId=null;
+    }
+    startTrace40(session);
     diag.store.sessions.unshift(session);
+    const keep=diag.store.sessions.find(x=>x.trace?.abnormal);
+    if(keep && diag.store.sessions.indexOf(keep)>=CFG.diagMaxSessions) diag.store.sessions[CFG.diagMaxSessions-1]=keep;
     diag.store.sessions = diag.store.sessions.slice(0, CFG.diagMaxSessions);
     diagRecordStage('script-init');
     setTimeout(() => {
@@ -662,6 +826,10 @@
       navigationType: session.navigation && session.navigation.type ? session.navigation.type : 'unknown',
       sameTabReload: session.navigation && typeof session.navigation.sameTabReload === 'boolean'
         ? session.navigation.sameTabReload : null,
+      loader: session.loader || null, visibility: session.visibility || null,
+      checkpoint: session.checkpoint || null, discarded: session.discarded ?? null,
+      lastDemand: session.lastDemand || null,
+      gameMark: session.gameMark || null, background: session.background || null,
       phase: session.phase || null,
       outcome: session.outcome || (session.phase === 'running' ? 'running' : 'loading'),
       failedAt: session.failedAt || null,
@@ -759,14 +927,17 @@
   function diagSummary() {
     const current = diag.session;
     const previous = diag.store && current
-      ? diag.store.sessions.find((item) => item && item.id !== current.id) || null
+      ? diag.store.sessions.find(item => item.id === current.previousTabId) ||
+        diag.store.sessions.find((item) => item && item.id !== current.id) || null
       : null;
     const previousText = diagPreviousText(previous, current);
     return {
       schema: 1,
       generatedAt: new Date().toISOString(),
       storage: 'local-only-bounded-no-upload',
+      sameTabHint: !!(previous && previous.id === current.previousTabId),
       previousText: previousText,
+      timeline:report40(), trace:current?.trace ? JSON.parse(JSON.stringify(current.trace)) : null,
       current: current ? diagDescribe(current, true) : null,
       previous: previous ? diagDescribe(previous, false) : null,
       note: '只保留最近有限次載入；不記錄輸入文字、帳密、票據或存檔正文，不會自動上傳。'
@@ -868,7 +1039,18 @@
     if (classNames.length) {
       lines.push('例外類別：' + classNames.map((name) => name + ' × ' + current.errorClasses[name]).join('、'));
     }
+    lines.push('載入器 ' + (current.loader || '未明') + ' · 瀏覽器回報先前分頁被回收 ' +
+      (current.discarded === null ? '未知' : current.discarded ? '是' : '否'));
+    if (summary.previous && !summary.sameTabHint) lines.push('無法核對分頁，以下可能來自其他分頁。');
     lines.push(summary.previousText);
+    if (summary.previous) {
+      const p = summary.previous;
+      lines.push('最後紀錄 ' + (p.checkpoint || '未明') + ' · ' + (p.visibility || '未明') +
+        ' · 按需資源 ' + (p.lastDemand ? p.lastDemand.pack + '／' + p.lastDemand.stage : '未記錄'));
+    }
+    const prev = summary.previous;
+    if (prev) lines.push('上次版本 ' + (prev.releaseId || '未明') + ' · 遊戲 ' + (prev.gameMark || '未記錄') +
+      ' · 背景 ' + (prev.background || '未記錄') + '。最後片段可能缺失，不能判定重載原因。');
     return lines.join('\n');
   }
 
@@ -908,6 +1090,8 @@
     const output = $('diagnostics-summary');
     const overview = $('diagnostics-overview');
     const summary = diagSummary();
+    const timeline=$('timeline'),content=report40();
+    if(timeline.textContent!==content)timeline.textContent=content;
     if (overview) {
       overview.textContent = diagReadable(summary);
     }
@@ -940,12 +1124,15 @@
     }
     diagRender();
     panel.hidden = false;
+    panel.querySelector('.diag-card').scrollTop=0;
+    $('timeline').scrollTop=0;
+    $('transfer').hidden=true;
     if (button) {
       button.setAttribute('aria-expanded', 'true');
     }
     const close = $('diagnostics-close');
     if (close) {
-      try { close.focus({ preventScroll: true }); } catch (_) {}
+      try { $('trace-copy').focus({ preventScroll: true }); } catch (_) {}
     }
     return diagSummary();
   }
@@ -970,7 +1157,14 @@
     diag.session.motion = diagEmptyMotion();
     diag.session.packLifecycle = diagEmptyPackLifecycle();
     diag.session.lastActivity = null;
+    diag.session.lastDemand = diag.session.gameMark = diag.session.background = null;
+    const wasInside=diag.session.trace.inside;
+    diag.session.trace=newTrace40();diag.session.trace.inside=wasInside;
+    diag.session.previousTabId=null;diag.session.failedCode=diag.session.failedPhase=null;
+    $('trace-review').hidden=$('trace-manual').hidden=true;
+    $('trace-manual').value=$('trace-status').textContent='';
     diag.store.sessions = [diag.session];
+    try { sessionStorage.removeItem(CFG.diagKey); } catch(_) {}
     diagPersist();
     diagRender();
     return true;
@@ -983,6 +1177,9 @@
     diagStartSession();
     document.addEventListener('visibilitychange', () => diagVisibility(document.hidden));
     document.addEventListener('freeze', diagFreeze);
+    window.addEventListener('pageshow', e => {
+      if (e.persisted) { diagAddEvent('lifecycle','pageshow-bfcache'); diagPersist(); }
+    });
     window.addEventListener('pagehide', (event) => {
       if (event && event.persisted) {
         diagAddEvent('lifecycle', 'pagehide-bfcache');
@@ -1049,7 +1246,7 @@
         return;
       }
       if (event.key === 'Tab') {
-        const focusables = Array.from(currentPanel.querySelectorAll('summary, button:not([disabled])'))
+        const focusables = Array.from(currentPanel.querySelectorAll('summary, input, textarea, button:not([disabled])'))
           .filter((item) => !item.hidden && item.getClientRects().length > 0);
         event.preventDefault();
         if (!focusables.length) {
@@ -1592,6 +1789,7 @@
     }
     if (buf.byteLength !== asset.size) {
       metrics.corruptCache++;
+      add40('快取校驗失敗','A01');
       metrics.storageWarnings.push(store.id + '-corrupt-size: ' + asset.sha256.slice(0, 12));
       try { await store.delete(asset.sha256); } catch (_) {}
       return null;
@@ -1604,10 +1802,12 @@
     }
     if (hash !== asset.sha256) {
       metrics.corruptCache++;
+      add40('快取校驗失敗','A01');
       metrics.storageWarnings.push(store.id + '-corrupt-sha: ' + asset.sha256.slice(0, 12));
       try { await store.delete(asset.sha256); } catch (_) {}
       return null;
     }
+    downloads.credit(asset);
     return { buffer: buf, from: store.id, sha256: asset.sha256, size: asset.size };
   }
 
@@ -1618,6 +1818,10 @@
     let found = await tryReadStore(primaryStore, asset);
     if (found) {
       return found;
+    }
+    if (primaryStore === stores.cache && stores.opfs.available) {
+      found = await tryReadStore(stores.opfs, asset);
+      if (found) return found;
     }
     if (primaryStore === stores.opfs && !CFG.disableCacheStorage) {
       if (await ensureCacheStore()) {
@@ -1649,18 +1853,19 @@
       try {
         await store.put(asset.sha256, buffer);
         metrics.cacheWrites++;
+        if(candidates.indexOf(store)>0)add40('備援寫入成功 '+store.id);
         if (primaryStore !== store) {
           primaryStore = store;
           state.storageBackend = store.id;
           metrics.storageBackend = store.id;
         }
+        downloads.credit(asset);
         return store.id;
       } catch (err) {
         metrics.storageWarnings.push(store.id + '-put: ' + (err && err.name ? err.name : 'error') + ': ' + (err && err.message ? err.message : String(err)));
-        if (store === stores.opfs) {
-          stores.opfs.available = false;
-          stores.opfs.dir = null;
-        }
+        add40(store.id+(err?.name==='QuotaExceededError'?' 配額不足':' 寫入拒絕'),'S01');
+        // A rejected write does not invalidate verified read handles.
+        // Keep OPFS readable and allow a user-initiated retry.
       }
     }
     return null;
@@ -1717,9 +1922,16 @@
     return err;
   }
 
+  const load40={network:0,maxNetwork:0,maxCopy:0,copy:0,wasm:0,core:0,phases:[]};
+  function sample40(name){
+    const bytes=Array.from(assetPromises.keys()).reduce((sum,k)=>sum+(assetSizes.get(k)||0),0);
+    load40.phases.push({name,ms:Math.round(nowMs()),network:load40.network,wasm:load40.wasm,core:load40.core,copy:load40.copy,assets:bytes});
+  }
   async function fetchBufferOnce(url, opts) {
     const options = opts || {};
     const controller = new AbortController();
+    const reserved=options.expectedSize||0;
+    load40.network+=reserved;load40.maxNetwork=Math.max(load40.maxNetwork,load40.network);
     let timedOut = false;
     const timer = setTimeout(() => {
       timedOut = true;
@@ -1815,7 +2027,7 @@
         }
       };
     } finally {
-      clearTimeout(timer);
+      load40.network-=reserved;clearTimeout(timer);
     }
   }
 
@@ -1830,9 +2042,10 @@
           fetchInit: { cache: 'no-store' }
         });
         const text = new TextDecoder('utf-8').decode(res.buffer);
-        return validateManifest(JSON.parse(text));
+        const checked=validateManifest(JSON.parse(text));success40('manifest');return checked;
       } catch (err) {
         lastErr = err;
+        failure40('manifest',err instanceof SyntaxError?{code:'manifest'}:err);
         if (attempt < attempts && err.retryable !== false) {
           metrics.retries++;
           diagRetry((err && err.code) || 'network');
@@ -1929,6 +2142,7 @@
       } else if (err && err.code === 'network') {
         err.message = '預取連線失敗';
       }
+      failure40(id,err);
       metrics.prefetch.failed.push({ id, code: (err && err.code) || 'network' });
       prefetchedAssets.delete(asset.sha256);
       throw err;
@@ -2113,6 +2327,7 @@
           from: cached.from,
           id: info.id || ''
         });
+        success40(info.id);
         return cached;
       }
       metrics.cacheMisses++;
@@ -2161,12 +2376,14 @@
               contentEncoding: res.headers.contentEncoding,
               contentLength: res.headers.contentLength
             });
+            success40(info.id);
             return result;
           } catch (err) {
             lastErr = err;
+            failure40(info.id,err);
           }
         }
-        const maxAttempts = 1 + (Number.isFinite(CFG.retries) ? CFG.retries : 3);
+        const maxAttempts = info.background ? 1 : 1 + (Number.isFinite(CFG.retries) ? CFG.retries : 3);
         for (let attempt = 1; attempt <= maxAttempts; attempt++) {
           const started = nowMs();
           try {
@@ -2255,9 +2472,11 @@
               contentEncoding: res.headers.contentEncoding,
               contentLength: res.headers.contentLength
             });
+            success40(info.id);
             return result;
           } catch (err) {
             lastErr = err;
+            failure40(info.id,err);
             if (err && err.code === 'checksum') {
               try { await stores.opfs.delete(asset.sha256); } catch (_) {}
               try { await stores.cache.delete(asset.sha256); } catch (_) {}
@@ -2293,8 +2512,7 @@
         throw lastErr || Object.assign(new Error('下載失敗'), { code: 'network', retryable: true });
       });
     })().catch((err) => {
-      assetPromises.delete(key);
-      assetLast.delete(key);
+      releaseAssetMemory(key);
       throw err;
     });
     assetPromises.set(key, promise);
@@ -2441,7 +2659,12 @@
           let res;
           diagPackActive(pack.id, 'download');
           try {
-            res = await ensureAsset(pack, { id: pack.id });
+            const joinedBackground = downloads.snapshot().current === pack.id;
+            try { res = await ensureAsset(pack, { id: pack.id }); }
+            catch (e) {
+              if (!joinedBackground) throw e;
+              res = await ensureAsset(pack, { id: pack.id });
+            }
           } catch (err) {
             err.assetId = pack.id;
             throw err;
@@ -2464,7 +2687,9 @@
           const copyStarted = nowMs();
           diagPackEvent('copy-begin', pack.id, { bytes: pack.size, from: res.from });
           try {
-            engine.copyToFS(fsPath, res.buffer);
+            load40.copy=res.buffer.byteLength;
+            load40.maxCopy=Math.max(load40.maxCopy,load40.copy);
+            try {engine.copyToFS(fsPath,res.buffer);} finally {load40.copy=0;}
           } catch (err) {
             diagPackEvent('copy-fail', pack.id, { code: 'fs' });
             const fe = Object.assign(new Error('寫入遊戲檔案系統失敗: ' + err), {
@@ -2718,6 +2943,7 @@
     });
     markedNames.add(name);
     diagRecordMark(name);
+    if (name === 'home' || name === 'menu_ready') downloads.start();
     firstMarkMs.set(name, event.markMs);
     if (metrics.marks.length > 64) {
       metrics.marks.splice(0, metrics.marks.length - 64);
@@ -2819,8 +3045,146 @@
     return { ok: true, releaseId: target.releaseId };
   }
 
+  const downloads = (() => {
+    const bar = $('transfer'), info = $('download-info'), pause = $('pause-download');
+    const wifi = $('wifi-only'), confirm = $('wifi-confirm'), link = navigator.connection;
+    const targets = new Map(), saved = new Set();
+    let done = 0, total = 0, started = false, scanned = false, confirmed = false;
+    let busyUntil = 0, error = '', status = '', current = '', finished = 0, peak = 0;
+    function pref(key, value) {
+      try {
+        if (value !== undefined) localStorage.setItem('rtt40.' + key, value ? '1' : '0');
+        return localStorage.getItem('rtt40.' + key) === '1';
+      } catch (_) { return false; }
+    }
+    let paused = pref('pause'), recovery=false, storageRetry=false;
+    wifi.checked = pref('wifi');
+    function prepare(m) {
+      targets.clear(); saved.clear(); total = done = 0;
+      const rank = id => /^(shop|menu|sample|staff|cast|guest|queue|crew)\./.test(id) ? 0 : 1;
+      for (const id of [...(m.startupPrefetch || []), ...Object.keys(m.packs).sort((a,b)=>rank(a)-rank(b))]) {
+        const a = m.packs[id];
+        if (!a || targets.has(a.sha256)) continue;
+        targets.set(a.sha256, {id,a}); total += a.size;
+      }
+    }
+    function credit(a) {
+      if (!targets.has(a.sha256) || saved.has(a.sha256)) return;
+      saved.add(a.sha256); done += a.size;
+    }
+    function snapshot() { return {status,done,total,count:saved.size,current,peak,paused,scanned}; }
+    function blocked() {
+      if (paused) return recovery ? '上次未正常結束，已暫停' : '已暫停';
+      if (document.hidden) return '分頁隱藏';
+      if (!navigator.onLine) return '已離線';
+      if (wifi.checked && !confirmed) return '等候 Wi-Fi';
+      if (error) return error;
+      if (!scanned) return '核對快取';
+      if (pendingPackRequests.size || performance.now()<busyUntil) return '等候操作完成';
+      return '';
+    }
+    function render() {
+      const complete = total && done === total;
+      const pct = total ? Math.floor(100*done/total) : 0;
+      const mb = bytes => (bytes/1e6).toFixed(1);
+      status = complete ? '已完成' : blocked() || '背景下載';
+      const line = status + ' ' + pct + '%　' + mb(done) + ' / ' + mb(total) + ' MB';
+      info.textContent = (status==='背景下載'?'':'背景下載 · ') + line;
+      if (complete && !finished) finished = Date.now();
+      bar.hidden = !started || !$('diagnostics-panel').hidden || !!window.RTT39Mobile?.getState().editing ||
+        !!(finished && Date.now()-finished>3200);
+      const strip=started && !(finished && Date.now()-finished>3200) ? '22px' : '0px';
+      if(document.documentElement.style.getPropertyValue('--strip')!==strip)document.documentElement.style.setProperty('--strip',strip);
+      if (bar.textContent!==line) {
+        bar.textContent=line;
+        bar.style.setProperty('--done',pct+'%');
+      }
+      pause.textContent = paused ? '繼續' : error ? '重試' : '暫停';
+      pause.disabled = !!complete;
+      confirm.hidden = !wifi.checked || confirmed || !navigator.onLine;
+      $('download-note').textContent = wifi.checked ? (confirmed ? '本次連線已自行確認。' : '瀏覽器無法可靠辨識 Wi-Fi，請自行確認。') : '';
+      const note = status + (current ? ' · '+current : '') + ' · '+pct+'%';
+      if (diag.session && diag.session.background!==note) {
+        diag.session.background=note;
+        diagSchedulePersist(false);
+      }
+    }
+    pause.onclick = async () => {
+      if (!paused && ['儲存失敗','空間不足'].includes(error))storageRetry=true;
+      if (!paused && error === '儲存失敗' && !primaryStore?.available) {
+        cacheInitTried=false;
+        await initStorage();
+      }
+      if (error && !paused) {add40('手動重試 '+error);error = '';} else paused=!paused;
+      recovery=false; pref('pause',paused); render();
+    };
+    function reset() { confirmed=false; render(); }
+    wifi.onchange = () => { pref('wifi',wifi.checked); reset(); };
+    confirm.onclick = () => { confirmed=true; render(); };
+    document.addEventListener('visibilitychange',reset);
+    window.addEventListener('offline',reset);
+    window.addEventListener('online',()=>{if(error==='下載失敗') error='';reset();});
+    link?.addEventListener?.('change',reset);
+    window.addEventListener('pointerdown',()=>{busyUntil=performance.now()+1100;},true);
+    async function work() {
+      await prefetchSettleChain;
+      let present;
+      try {
+        const names = await stores.opfs.list();
+        if (!CFG.disableCacheStorage && await ensureCacheStore()) names.push(...await stores.cache.list());
+        present = new Set(names);
+      } catch (_) { /* Fall back to verified reads if enumeration is unavailable. */ }
+      for (const [sha,{a}] of targets) {
+        if (saved.has(sha) || (present && !present.has(sha))) continue;
+        while (document.hidden || pendingPackRequests.size || performance.now()<busyUntil) await delay(400);
+        if (!saved.has(sha)) await readCached(a);
+        await delay(15);
+      }
+      scanned=true;
+      while (done<total) {
+        if (blocked()) { await delay(500); continue; }
+        const [sha,{a,id}] = Array.from(targets).find(([key])=>!saved.has(key));
+        try {
+          const space = await navigator.storage?.estimate?.().catch(()=>null);
+          if (space && space.quota-space.usage < 16777216 + a.size*2) {
+            error='空間不足'; add40('預估空間不足','S01');continue;
+          }
+          if (blocked() || saved.has(sha)) continue;
+          if (!primaryStore?.available) { add40('儲存不可用','S01');error='儲存失敗'; continue; }
+          current=id; peak=Math.max(peak,a.size);
+          retainAssetMemory(sha);
+          try {
+            await ensureAsset(a,{id,background:true});
+            if (!saved.has(sha)) error='儲存失敗';
+            else if(storageRetry){add40('儲存重試成功');storageRetry=false;}
+          } finally { releaseAssetConsumer(sha); }
+        } catch (_) { error='下載失敗'; }
+        current='';
+        await delay(link?.saveData || /2g|3g/.test(link?.effectiveType) ? 1600 : 240);
+      }
+      render();
+    }
+    function start() {
+      if (started) return;
+      if (diag.session?.recover) {
+        paused=true;
+        error='';
+        status='已暫停';
+        recovery=true;
+      }
+      started=true; render();
+      const tick=setInterval(()=>{
+        render();
+        if (finished && bar.hidden && Date.now()-finished>3200) clearInterval(tick);
+      },500);
+      setTimeout(()=>work().catch(()=>{error='下載失敗';scanned=true;render();}),800);
+    }
+    return {prepare,credit,start,snapshot};
+  })();
+
   function getState() {
     return {
+      background: downloads.snapshot(),
       phase: state.phase,
       running: state.running,
       releaseId: state.releaseId,
@@ -2851,6 +3215,7 @@
       state: getState(),
       events: window.RTT39 && window.RTT39.eventLog ? window.RTT39.eventLog : [],
       runtimeMemory: {
+        tracked:load40,
         heldPrefetchEntries: prefetchedAssets.size,
         heldPrefetchBytes,
         queuedPrefetchEntries: prefetchQueue.length,
@@ -2932,6 +3297,7 @@
     state.releaseId = manifest.releaseId;
     state.gameVersion = manifest.gameVersion;
     activeManifest = manifest;
+    downloads.prepare(manifest);
     activeManifestName = manifest.releaseId;
     diagBindRelease(manifest);
     activeBaseUrl = new URL('./', document.baseURI).href;
@@ -2962,6 +3328,15 @@
     } catch (err) {
       unsubWasm();
       unsubCore();
+      // A successful sibling may finish after Promise.all rejects. A fallback
+      // may still await that same promise. Drop only our registry reference.
+      for (const key of [wasm.sha256,corePack.sha256]) {
+        const job=assetPromises.get(key);
+        if(job)job.then(()=>{
+          if(assetPromises.get(key)===job && !assetConsumers.has(key))releaseAssetMemory(key);
+          sample40('boot-sibling-released');
+        },()=>{});
+      }
       state.phase = 'boot-assets-failed';
       if (!err.phase) {
         err.phase = 'asset-fetch';
@@ -2977,8 +3352,9 @@
     metrics.boot.coreFrom = coreRes.from;
     recordPhase('bootAssetsReady');
     engineWasmBytes = wasmRes.buffer;
+    load40.wasm=wasmRes.buffer.byteLength;load40.core=coreRes.buffer.byteLength;sample40('verified');
     engineWasmPath = resolveSiteUrl(wasm.url);
-    coreRes.buffer = coreRes.buffer; // keep in local variable; never detach
+
     installEngineFetchInterceptor();
     uiProgress(wasm.size + corePack.size, wasm.size + corePack.size, '校驗完成');
     uiMessage('啟動引擎…');
@@ -2986,15 +3362,22 @@
     try {
       engine = new Engine({
         executable: manifest.engine.executable || 'index',
-        canvasResizePolicy: 2,
+        canvasResizePolicy: 0,
         focusCanvas: true,
         experimentalVK: true,
         args: ['--main-pack', 'index.pck']
       });
       recordPhase('engineInitStart');
       await engine.init(manifest.engine.executable || 'index');
+      engineWasmBytes = null; // engine holds its own WASM memory; release JS ref
+      wasmRes = null;
+      releaseAssetMemory(wasm.sha256);
+      load40.wasm=0;sample40('wasm-released');
       recordPhase('engineInitDone');
     } catch (err) {
+      engineWasmBytes=wasmRes=coreRes=null;
+      releaseAssetMemory(wasm.sha256);releaseAssetMemory(corePack.sha256);
+      load40.wasm=load40.core=0;sample40('init-failed-released');
       state.phase = 'engine-init-failed';
       err.phase = 'engine-init';
       throw err;
@@ -3017,8 +3400,10 @@
       // Drop the JS copy now instead of retaining it throughout engine.start.
       coreRes = null;
       releaseAssetMemory(corePack.sha256);
+      load40.core=0;sample40('core-released');
       armStartupPrefetch(activeManifest, await prefetchScanPromise);
     } catch (err) {
+      coreRes=null;releaseAssetMemory(corePack.sha256);load40.core=0;sample40('core-failed-released');
       state.phase = 'core-mount-failed';
       err.phase = 'core-mount';
       throw err;
@@ -3030,12 +3415,12 @@
       recordPhase('engineStartDone');
     } catch (err) {
       state.phase = 'engine-start-failed';
+      prefetchStopped=true;
+      prefetchedAssets.clear();prefetchQueue.length=0;prefetchQueued.clear();
+      sample40('engine-start-failed');
       err.phase = 'engine-start';
       throw err;
     }
-    engineWasmBytes = null; // engine holds its own WASM memory; release JS ref
-    wasmRes = null;
-    releaseAssetMemory(wasm.sha256);
     state.running = true;
     state.phase = 'running';
     recordPhase('running');
@@ -3169,11 +3554,12 @@
   });
 
   const api = {
-    version: 'web40-loader-public40-arrival-1',
+    version: 'web40-loader-public40-trace-1',
     registerHandler,
     requestPack,
     retryPack,
     confirmPack,
+    traceGame,
     motion: diagMotion,
     mark,
     checkForUpdate,
@@ -3207,6 +3593,7 @@
     diagError('rejection', 'promise', diagErrorClass(event && event.reason));
   });
 
+  setup40();
   initDiagnostics();
   boot().catch((err) => {
     state.phase = 'boot-failed';

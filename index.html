@@ -2,7 +2,7 @@
 <html lang="zh-HK">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="viewport" content="width=device-width,initial-scale=1,minimum-scale=1,viewport-fit=cover">
 <link rel="icon" href="index.icon.png">
 <title>餐餐餐廳 · 1.0.0.40 公開試玩版</title>
 <style>
@@ -46,9 +46,20 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   #diagnostics-summary{max-height:25vh;max-height:25dvh;padding:8px 10px}
   #diagnostics-panel button{min-height:40px;padding:6px 14px}
 }
+#transfer{position:fixed;pointer-events:none;z-index:2;left:50%;transform:translateX(-50%);bottom:calc(env(safe-area-inset-bottom,0px) + 0px);max-width:76vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 9px 2px;border-radius:6px;background:#092e2df2;color:#fff6dc;font:600 11px/13px system-ui}
+#transfer:after{content:'';position:absolute;bottom:0;left:0;height:2px;width:var(--done);background:#ffbe53}
+#download-settings{padding:8px 0;border-top:1px solid #ffbd5866}
+#download-settings label{display:inline-flex;align-items:center;min-height:44px}
+#download-settings input{width:20px;height:20px}
+#canvas{height:calc(100% - env(safe-area-inset-bottom,0px) - var(--strip,0px))!important;width:100%!important;bottom:auto}
+#transfer{bottom:calc(env(safe-area-inset-bottom,0px) + 2px);font-size:12px;line-height:16px;max-width:98vw}
+#trace-review{position:fixed;z-index:4;top:env(safe-area-inset-top,0px);right:env(safe-area-inset-right,0px);background:#113c39;color:#fff0cb;min-height:44px;border:1px solid #ffd574;border-radius:8px}
+#diagnostics-panel:not([hidden])~#trace-review{display:none}
+#trace-manual{width:100%;height:120px;user-select:text;-webkit-user-select:text}
+#timeline{white-space:pre-wrap;max-height:29dvh;overflow:auto;font:14px/1.5 system-ui;background:#071c1b;padding:8px;overflow-wrap:anywhere}
 </style>
 </head>
-<body>
+<body><div id="transfer" hidden></div>
 <canvas id="canvas" tabindex="0" aria-label="餐餐餐廳遊戲畫面"></canvas>
 <div id="boot" role="status" aria-live="polite">
   <img src="index.icon.png" alt="" onerror="this.hidden=true">
@@ -66,7 +77,13 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   <div class="diag-card" role="document">
     <h2 id="diagnostics-title">載入診斷</h2>
     <p>只保留在這一部裝置，不會自動上傳；不記錄輸入文字、帳密、票據或存檔正文。</p>
-    <div id="diagnostics-overview"></div>
+    <section id="download-settings"><strong id="download-info">背景下載準備中</strong><br>
+<button id="pause-download">暫停</button> <label><input type="checkbox" id="wifi-only">僅 Wi-Fi</label>
+<button id="wifi-confirm" hidden>確認目前使用 Wi-Fi</button>
+<div id="download-note"></div><small>僅在本頁可見時下載，暫停於本包結束後生效。遊戲所需資源仍會按需載入。</small></section>
+<button id="trace-copy" type="button">複製診斷</button> <span role="status" id="trace-status"></span>
+<textarea readonly id="trace-manual" hidden aria-label="手動複製診斷"></textarea>
+<div id="timeline"></div><div id="diagnostics-overview"></div>
     <details id="diagnostics-tech">
       <summary>技術明細</summary>
       <pre id="diagnostics-summary"></pre>
@@ -77,7 +94,8 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
     </div>
   </div>
 </div>
-<script src="mobile39.js?v=public40-arrival-1"></script>
+<button id="trace-review" data-rtt-ui hidden>查看上次中斷</button>
+<script src="mobile39.js?v=public40-trace-1"></script>
 <script src="index.js"></script>
 <script>
 // WebGL forbids rebinding an index buffer as ARRAY_BUFFER. Route uploads through COPY_WRITE_BUFFER.
@@ -108,6 +126,6 @@ html,body{margin:0;height:100%;overflow:hidden;background:#113c39;color:#fff0cb;
   };
 })();
 </script>
-<script src="loader.js?v=public40-arrival-1"></script>
+<script src="loader.js?v=public40-trace-1"></script>
 </body>
 </html>
