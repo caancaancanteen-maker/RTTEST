@@ -118,7 +118,15 @@
       '#rtt39-mobile-editor .rtt39-actions{display:flex;gap:8px;justify-content:flex-end;margin-top:8px}',
       '#rtt39-mobile-editor button{min-width:92px;min-height:44px;padding:8px 16px;border:0;border-radius:7px;font:700 16px system-ui,sans-serif;touch-action:manipulation}',
       '#rtt39-mobile-editor .rtt39-confirm{background:#ffbd58;color:#17312e}',
-      '#rtt39-mobile-editor .rtt39-cancel{background:#376b65;color:#fff0cb}'
+      '#rtt39-mobile-editor .rtt39-cancel{background:#376b65;color:#fff0cb}',
+      '#rtt39-mobile-editor{overflow:auto;overscroll-behavior:contain}',
+      '#rtt39-mobile-editor.rtt39-compact{padding:4px 7px}',
+      '#rtt39-mobile-editor.rtt39-compact textarea{min-height:46px;height:48px}',
+      '#rtt39-mobile-editor.rtt39-compact .rtt39-label{margin-bottom:3px}',
+      '#rtt39-mobile-editor.rtt39-compact .rtt39-actions{margin-top:3px}',
+      '#rtt39-mobile-editor.rtt39-open.rtt39-row{display:grid!important;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:10px}',
+      '#rtt39-mobile-editor.rtt39-row .rtt39-label{grid-column:1/-1}',
+      '#rtt39-mobile-editor.rtt39-row .rtt39-actions{margin-top:0}'
     ].join('');
     document.head.appendChild(style);
   }
@@ -250,11 +258,17 @@
     const top = viewport ? viewport.offsetTop : 0;
     const width = viewport ? viewport.width : window.innerWidth;
     const height = viewport ? viewport.height : window.innerHeight;
-    const panelWidth = Math.max(240, Math.min(520, width - 16));
+    // iOS can expose little more than one row above a landscape keyboard.
+    const compact = height < 190;
+    const gap = compact ? 4 : 8;
+    root.classList.toggle('rtt39-compact', compact);
+    root.classList.toggle('rtt39-row', compact && width >= 488);
+    root.style.maxHeight = Math.max(1, Math.floor(height - gap * 2)) + 'px';
+    const panelWidth = Math.max(1, Math.min(compact ? 736 : 520, width - gap * 2));
     root.style.width = panelWidth + 'px';
-    root.style.left = Math.round(left + Math.max(8, (width - panelWidth) / 2)) + 'px';
+    root.style.left = Math.round(left + Math.max(gap, (width - panelWidth) / 2)) + 'px';
     const panelHeight = root.offsetHeight;
-    const panelTop = Math.max(top + 8, top + height - panelHeight - 8);
+    const panelTop = Math.max(top + gap, top + height - panelHeight - gap);
     root.style.top = Math.round(panelTop) + 'px';
   }
 
@@ -264,8 +278,16 @@
       return;
     }
     const original = input.value;
-    const filtered = state.active.kind === 'otp' ? original.replace(/[^0-9]/g, '') : original;
-    const limited = limitValue(filtered, state.active.limit);
+    // Never transform a longer code, Unicode digits or punctuation into
+    // another valid-looking code. Check the exact value at confirmation.
+    if (state.active.kind === 'otp') {
+      if (input.hasAttribute('aria-invalid')) {
+        input.removeAttribute('aria-invalid');
+        label.textContent = state.active.title || '驗證碼';
+      }
+      return;
+    }
+    const limited = limitValue(original, state.active.limit);
     if (limited !== original) {
       const start = input.selectionStart == null ? limited.length : input.selectionStart;
       input.value = limited;
@@ -276,7 +298,38 @@
     }
   }
 
+  function codeProblem(input) {
+    input.setAttribute('aria-invalid', 'true');
+    label.setAttribute('aria-live', 'polite');
+    label.textContent = root.lang === 'en'
+      ? 'Enter exactly six digits with no spaces.' : '請輸入完整六位數字，不要加空格。';
+    positionEditor();
+    try { input.focus({preventScroll:true}); input.select(); } catch (_) {}
+  }
+
   function bindInputEvents(input) {
+    // A password field would otherwise remove line endings on paste.
+    input.addEventListener('paste', event => {
+      if (state.input !== input || !event.clipboardData) return;
+      // A single-line input normally removes line breaks on paste. That
+      // could turn two pasted amounts into one, or retain an earlier bid.
+      // Forward punctuation intact to the game's one integer HKD parser.
+      if (state.active?.offerHKD) {
+        const value = event.clipboardData.getData('text/plain');
+        if (value.length > 32 || /[\r\n\t\u2028\u2029]/.test(value)) {
+          event.preventDefault();
+          input.value = '';
+        }
+        return;
+      }
+      if (state.active?.kind !== 'otp') return;
+      const part = event.clipboardData.getData('text/plain');
+      if (part.length > 6 || /[^0-9]/.test(part)) {
+        event.preventDefault();
+        input.value = '';
+        codeProblem(input);
+      }
+    });
     input.addEventListener('compositionstart', () => {
       if (state.input !== input) {
         return;
@@ -378,7 +431,11 @@
     state.pendingFinish = null;
     state.closing = false;
     state.blockGesture = true;
-    label.textContent = field.title || '請輸入';
+    const english = field.lang ? field.lang === 'en' : /[a-zA-Z]/.test(field.title || '');
+    root.lang = english ? 'en' : 'zh-HK';
+    label.textContent = field.title || (english ? 'Input' : '請輸入');
+    confirmButton.textContent = english ? 'Done' : '完成';
+    cancelButton.textContent = english ? 'Cancel' : '取消';
     const input = createInput(state.active);
     state.input = input;
     inputHost.replaceChildren(input);
@@ -417,7 +474,13 @@
     }
     const active = state.active;
     const input = state.input;
-    const value = input ? limitValue(input.value, active.limit) : '';
+    if (result === 'commit' && active.kind === 'otp' && input &&
+        (input.value.length !== 6 || /[^0-9]/.test(input.value))) {
+      codeProblem(input);
+      return;
+    }
+    const value = !input || result !== 'commit' ? '' :
+      active.kind === 'otp' ? input.value : limitValue(input.value, active.limit);
     state.closing = true;
     hideEditor(true);
     state.closing = false;
@@ -452,12 +515,14 @@
       const limit = Number.isFinite(numericLimit) ? Math.max(0, Math.floor(numericLimit)) : 0;
       clean.push({
         id: item.id,
+        offerHKD: kind === 'decimal' && item.offerHKD === true,
         x: x,
         y: y,
         w: w,
         h: h,
         kind: kind,
         limit: limit,
+        lang: item.lang === 'en' ? 'en' : (item.lang === 'zh-HK' ? 'zh-HK' : ''),
         title: typeof item.title === 'string' ? item.title : '',
         value: typeof item.value === 'string' ? item.value : ''
       });
@@ -486,9 +551,7 @@
       }
       const numericLimit = Number(item.limit);
       let limit = Number.isFinite(numericLimit) ? Math.max(0, Math.floor(numericLimit)) : 0;
-      if (item.kind === 'otp') {
-        limit = limit > 0 ? Math.min(limit, 6) : 6;
-      }
+      if (item.kind === 'otp') limit = 0;
       // Deliberately ignore value and any other caller fields.
       clean.push({
         id: item.id,
@@ -498,6 +561,7 @@
         h: h,
         kind: item.kind,
         limit: limit,
+        lang: item.lang === 'en' ? 'en' : (item.lang === 'zh-HK' ? 'zh-HK' : ''),
         title: typeof item.title === 'string' ? item.title : ''
       });
     }
@@ -531,7 +595,7 @@
     state.active.w = current.w;
     state.active.h = current.h;
     state.active.limit = current.limit;
-    if (!state.composing && label) {
+    if (!state.composing && label && !state.input?.hasAttribute('aria-invalid')) {
       label.textContent = current.title || '請輸入';
     }
     positionEditor();
@@ -565,7 +629,7 @@
     state.active.w = current.w;
     state.active.h = current.h;
     state.active.limit = current.limit;
-    if (!state.composing && label) {
+    if (!state.composing && label && !state.input?.hasAttribute('aria-invalid')) {
       label.textContent = current.title || '請輸入';
     }
     positionEditor();
@@ -661,6 +725,12 @@
     if (!canvas || event.target !== canvas || !hasCallback()) {
       return;
     }
+    // A fresh, independent start also terminates a swallowed gesture whose
+    // release was lost while the previous editor was closing.
+    if (!state.active && count === 1) {
+      state.openingGesture = null;
+      state.blockGesture = false;
+    }
     if (state.active) {
       blockCanvasEvent(event);
       state.blockGesture = true;
@@ -751,6 +821,15 @@
     }
     lastOrientationReset = now;
     state.suppressResizeResetUntil = now + 600;
+    if (state.active && !document.hidden) {
+      // A rotation is not a dismissal. Keep the same native field, private
+      // draft and composition, but release any pre-rotation canvas contact.
+      state.openingGesture = null;
+      state.blockGesture = false;
+      sendTouch('cancel', 0);
+      positionEditor();
+      return;
+    }
     abortForReset(false);
     sendReset();
   }
@@ -768,7 +847,18 @@
     sendReset();
   });
   window.addEventListener('focus', () => {
-    if (hasCallback()) {
+    if (hasCallback() && !state.active) sendReset();
+  });
+  // A cached document can be suspended without a reliable final touchend
+  // or visibility callback. Never keep a private field across page restores.
+  window.addEventListener('pagehide', () => {
+    clearTimeout(resizeTimer);
+    abortForReset(false);
+    if (hasCallback()) sendReset();
+  });
+  window.addEventListener('pageshow', (event) => {
+    if (event.persisted && hasCallback()) {
+      abortForReset(false);
       sendReset();
     }
   });
@@ -807,7 +897,8 @@
   window.addEventListener('scroll', positionEditor, { passive: true });
 
   window.RTT39Mobile = {
-    version: 'mobile40-dom-1',
+    version: 'mobile40-dom-3',
+    exactCode: true,
     bind: bind,
     bindPrivate: bindPrivate,
     fields: fields,

@@ -49,7 +49,7 @@
   }
 
   const metrics = {
-    loader: 'web42-loader-public42-sync-1',
+    loader: 'web42-loader-public42-tablespace-4',
     startedAt: new Date().toISOString(),
     networkRequests: 0,
     networkBytes: 0,
@@ -3876,7 +3876,7 @@
   });
 
   const api = {
-    version: 'web42-loader-public42-sync-1',
+    version: 'web42-loader-public42-tablespace-4',
     registerHandler,
     requestPack,
     retryPack,

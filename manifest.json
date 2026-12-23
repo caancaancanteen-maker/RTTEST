@@ -1,23 +1,23 @@
 {
   "schema": 1,
-  "releaseId": "1.0.0.42-4d9f32e38802a7f7",
+  "releaseId": "1.0.0.42-71983c834718a4ee",
   "gameVersion": "1.0.0.42",
   "core": "core",
   "client": {
     "index.html": {
       "url": "index.html",
-      "size": 11238,
-      "sha256": "a5cb99eb2c31e5fd7f4a021acc38111f66caa6cbc610a9731ba56dac1f7490e3"
+      "size": 11262,
+      "sha256": "7556b8a710f5035a0bd29c186aa6bf270f262972db94237217e56dbe1b461ec4"
     },
     "mobile39.js": {
       "url": "mobile39.js",
-      "size": 25165,
-      "sha256": "609c059246fc8ce70e2a1e921c141935507bb9407af9385247425a20f49157cd"
+      "size": 29639,
+      "sha256": "c1e6fbc97bf0c5d64b07c7e11f4c43b52d7d0510e12b01bb4011808a1a00abb7"
     },
     "loader.js": {
       "url": "loader.js",
-      "size": 147283,
-      "sha256": "da7e9c8f937a011be5b9d3f6664cc7ae55d15b3d59f714c07a97438c1d1e6fc4"
+      "size": 147295,
+      "sha256": "22d9a8fe1de82ada736268269bd046be953e93420d3deee391a6cb2283df9222"
     }
   },
   "engine": {
@@ -915,9 +915,9 @@
       "deps": []
     },
     "core": {
-      "url": "packs/core/83bf588c381cccbd0fa145975fcd0a69a39348d9884c59b0a22ab584b36fde21.pck",
-      "size": 7852044,
-      "sha256": "83bf588c381cccbd0fa145975fcd0a69a39348d9884c59b0a22ab584b36fde21",
+      "url": "packs/core/45ccc0fd0632b3d29f49a5380a06590aab44b2a21f1568e5569d193f96b17006.pck",
+      "size": 8225172,
+      "sha256": "45ccc0fd0632b3d29f49a5380a06590aab44b2a21f1568e5569d193f96b17006",
       "deps": []
     },
     "crew.30": {
